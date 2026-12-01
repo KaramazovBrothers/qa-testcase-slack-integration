@@ -1,31 +1,31 @@
 # QAHelper
 
-Генератор QA-тест-кейсов с отправкой в Slack.
+Generates QA test cases and sends them to Slack.
 
-Веб-приложение из двух экранов: генератор кейсов (`/`) и рабочее место
-(`/app`), где сохранённые наборы уходят в каналы Slack по регионам. Ответы из
-тредов подтягиваются обратно (SSE).
+The application has two screens: the case generator (`/`) and the workspace
+(`/app`), where saved sets are posted to the Slack channel of their region.
+Replies from the thread are pulled back over SSE.
 
-- Backend: FastAPI + uvicorn, PostgreSQL 16 (единственная поддерживаемая БД).
-- Frontend: ES-модули в `static-src/`, собранный бандл лежит в `app/static/`.
-- Схема БД: создаётся и обновляется автоматически при старте (версия 13).
+- Backend: FastAPI + uvicorn, PostgreSQL 16 (the only supported database).
+- Frontend: ES modules in `static-src/`; the built bundle lives in `app/static/`.
+- Database schema: created and upgraded automatically on start (version 13).
 
 ---
 
-## Требования
+## Requirements
 
-| Компонент | Версия | Зачем |
+| Component | Version | Purpose |
 |---|---|---|
-| Python | 3.11+ (разработано на 3.11) | backend |
-| PostgreSQL | 16 | единственная поддерживаемая БД |
-| Node.js | 22 (только для разработки фронтенда) | сборка `app/static/generator.js`, тесты |
-| Docker | опционально | запуск через `docker compose` |
+| Python | 3.11+ (developed on 3.11) | backend |
+| PostgreSQL | 16 | the only supported database |
+| Node.js | 22 (frontend development only) | builds `app/static/generator.js`, runs tests |
+| Docker | optional | running through `docker compose` |
 
-`QAHELPER_DATABASE_URL` **обязателен**: без него приложение отказывается стартовать.
+`QAHELPER_DATABASE_URL` is **required**: the application refuses to start without it.
 
 ---
 
-## Быстрый старт (локально)
+## Quick start (local)
 
 ```sh
 git clone https://github.com/KaramazovBrothers/qa-testcase-slack-integration.git
@@ -35,113 +35,115 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# База данных
+# Database
 createdb qahelper
 export QAHELPER_DATABASE_URL=postgresql:///qahelper
 
-# Конфигурация Slack (необязательно, если Slack не нужен)
+# Slack configuration (optional when Slack is not used)
 cp .env.example .env
 $EDITOR .env
 
-# Запуск
+# Run
 uvicorn app.main:app --workers 1 --host 127.0.0.1 --port 8000
 ```
 
-Открыть <http://127.0.0.1:8000>.
+Open <http://127.0.0.1:8000>.
 
-> **`--workers 1` обязателен.** Поток ответов Slack (SSE) держит подписчиков в
-> памяти процесса; второй worker молча потеряет живые ответы для половины
-> вкладок. Это же ограничение записано в `docker-compose.yml`.
+> **`--workers 1` is required.** The Slack reply stream (SSE) keeps its
+> subscribers in process memory; a second worker silently loses live replies for
+> half the tabs. The same constraint is recorded in `docker-compose.yml`.
 
-Схема БД создаётся при первом старте, ничего применять вручную не нужно.
+The schema is created on the first start, nothing has to be applied by hand.
 
-Проверка готовности: `GET /` отвечает `200` только когда схема готова.
+Readiness check: `GET /` answers `200` only once the schema is ready.
 
 ---
 
-## Переменные окружения
+## Environment variables
 
-Все значения — в `.env` (файл в `.gitignore`). Образец: `.env.example`.
+All values live in `.env` (the file is in `.gitignore`). Template: `.env.example`.
 
-Обязательна только `QAHELPER_DATABASE_URL` — строка подключения PostgreSQL, без
-неё приложение не стартует. Для тестов используется `QAHELPER_TEST_DATABASE_URL`:
-отдельная база, в которой каждый тест получает свою схему.
+Only `QAHELPER_DATABASE_URL` is mandatory — the PostgreSQL connection string,
+without it the application does not start. Tests use
+`QAHELPER_TEST_DATABASE_URL`: a separate database in which every test gets its
+own schema.
 
-Slack требует `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` и `SLACK_REDIRECT_URI`
-(адрес `<хост>/slack/oauth/callback`); для `POST /slack/events` нужен ещё
-`SLACK_SIGNING_SECRET`, без него все события отклоняются с кодом 401.
+Slack needs `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` and `SLACK_REDIRECT_URI`
+(the address `<host>/slack/oauth/callback`); `POST /slack/events` additionally
+needs `SLACK_SIGNING_SECRET`, without it every event is rejected with 401.
 
-Необязательные: `QAHELPER_ACCESS_MODE=proxy`, если приложение работает за
-корпоративным SSO-прокси, и `QAHELPER_IDENTITY_HEADER` — заголовок с email
-пользователя, который этот прокси проставляет.
+Optional: `QAHELPER_ACCESS_MODE=proxy` when the application runs behind the
+corporate SSO proxy, and `QAHELPER_IDENTITY_HEADER` — the header carrying the
+user e-mail that the proxy sets.
 
-Каналы Slack задаются в `config/slack_routes.json`, который хранится в
-репозитории и уже заполнен; описание формата — в `config/README.md`.
+Slack channels are defined in `config/slack_routes.json`, which is tracked in
+the repository and already filled in; the format is described in
+`config/README.md`.
 
 ---
 
 ## Slack
 
-1. Создать приложение на <https://api.slack.com/apps>.
-2. Basic Information → App Credentials → скопировать `Client ID`, `Client Secret`,
-   `Signing Secret` в `.env`.
-3. OAuth & Permissions → Redirect URL: `<публичный адрес>/slack/oauth/callback`.
-4. Scope'ы пользовательского токена: отправка сообщений, загрузка файлов,
-   чтение истории тредов, `users:read`.
-5. Заполнить `config/slack_routes.json` — по региону `channel_id` и `user_ids`.
-   Файл уже в репозитории; значения правятся на месте.
-6. Открыть `/slack/oauth/start` и авторизоваться.
-7. Events API (если нужны ответы из тредов): Request URL `<адрес>/slack/events`,
-   подписка на `message.channels`.
+1. Create an application at <https://api.slack.com/apps>.
+2. Basic Information → App Credentials → copy `Client ID`, `Client Secret` and
+   `Signing Secret` into `.env`.
+3. OAuth & Permissions → Redirect URL: `<public address>/slack/oauth/callback`.
+4. User token scopes: sending messages, uploading files, reading thread history,
+   `users:read`.
+5. Fill `config/slack_routes.json` — `channel_id` and `user_ids` per region. The
+   file is already in the repository; edit the values in place.
+6. Open `/slack/oauth/start` and authorize.
+7. Events API (needed for replies from threads): Request URL
+   `<address>/slack/events`, subscription to `message.channels`.
 
 ---
 
 ## Docker
 
-Демо/pilot (приложение + локальная PostgreSQL):
+Demo/pilot (application plus a local PostgreSQL):
 
 ```sh
 cp .env.example .env
 docker compose up -d          # app + db
 ```
 
-Production (внешняя управляемая PostgreSQL):
+Production (external managed PostgreSQL):
 
 ```sh
 docker compose --profile app up -d app
 ```
 
-В обоих случаях `QAHELPER_DATABASE_URL` берётся из `.env`. Порт публикуется
-только на `127.0.0.1:8000` — снаружи ожидается reverse proxy.
+In both cases `QAHELPER_DATABASE_URL` comes from `.env`. The port is published
+only on `127.0.0.1:8000` — a reverse proxy is expected in front of it.
 
 ---
 
-## Проверки
+## Checks
 
 ```sh
 sh scripts/check.sh
 ```
 
-Скрипт повторяет то же, что CI:
+The script repeats what CI runs:
 
-1. валидация графа модулей фронтенда;
-2. собранный бандл совпадает с исходниками;
-3. Python-тесты на PostgreSQL;
-4. unit-тесты фронтенда (`node --test`);
-5. импорт каждого исходного модуля.
+1. validation of the frontend module graph;
+2. the committed bundle matches its sources;
+3. Python tests against PostgreSQL;
+4. frontend unit tests (`node --test`);
+5. every source module loads.
 
-Отдельно:
+Individually:
 
 ```sh
-npm test                                         # только фронтенд
+npm test                                         # frontend only
 QAHELPER_TEST_DATABASE_URL=postgresql:///qahelper_test \
-  .venv/bin/python -m unittest discover -s tests  # только Python
+  .venv/bin/python -m unittest discover -s tests  # Python only
 ```
 
-### Тесты и БД
+### Tests and the database
 
-Тестам требуется PostgreSQL. Каждый тест создаёт собственную схему и удаляет её
-после завершения, поэтому базу `qahelper_test` создают один раз:
+The tests require PostgreSQL. Every test creates its own schema and drops it
+afterwards, so the `qahelper_test` database is created once:
 
 ```sh
 createdb qahelper_test
@@ -149,46 +151,46 @@ createdb qahelper_test
 
 ---
 
-## Структура
+## Layout
 
 ```
-app/          backend: FastAPI, storage (psycopg), Slack, генерация
-  static/     собранный фронтенд (коммитится)
-static-src/   исходники фронтенда (ES-модули)
-config/       slack_routes.json — регион → канал; README с описанием
-scripts/      check.sh, сборка статики, git-hooks
+app/          backend: FastAPI, storage (psycopg), Slack, generation
+  static/     built frontend (committed)
+static-src/   frontend sources (ES modules)
+config/       slack_routes.json — region to channel; README with the format
+scripts/      check.sh, static build, git hooks
 tests/        unittest + node --test
 ```
 
-Фронтенд после правок в `static-src/` пересобирается:
+The frontend is rebuilt after changes in `static-src/`:
 
 ```sh
-python3 scripts/build_static.py          # собрать
-python3 scripts/build_static.py --check  # проверить, что бандл актуален
+python3 scripts/build_static.py          # build
+python3 scripts/build_static.py --check  # verify the bundle is current
 ```
 
-`app/static/workspace.js` собирается **вручную** и `build_static.py` его не
-перезаписывает.
+`app/static/workspace.js` is maintained **by hand**; `build_static.py` does not
+overwrite it.
 
 ---
 
-## Git-hooks
+## Git hooks
 
-В репозитории лежат локальные хуки (`.githooks/`):
+The repository ships local hooks (`.githooks/`):
 
-- `pre-commit` — `gitleaks` по индексированным изменениям;
-- `pre-push` — запрет удаления ветки и force-push (non-fast-forward).
+- `pre-commit` — `gitleaks` over the staged changes;
+- `pre-push` — blocks branch deletion and force-push (non-fast-forward).
 
-Включить один раз после клонирования:
+Enable them once after cloning:
 
 ```sh
 git config --local core.hooksPath .githooks
 ```
 
-Нужен `gitleaks` (`brew install gitleaks`).
+`gitleaks` is required (`brew install gitleaks`).
 
 ---
 
-## Лицензия
+## License
 
-Внутренний проект.
+Internal project.

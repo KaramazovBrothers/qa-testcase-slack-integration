@@ -25,6 +25,20 @@ def _load_routes() -> dict:
         return json.load(file)
 
 
+def configured_regions() -> set[str]:
+    """Region codes that have an entry in the routing file.
+
+    A missing file means "nothing configured yet", which is not an error here:
+    the send itself already refuses with a readable message.
+    """
+    if not ROUTES_PATH.exists():
+        return set()
+    try:
+        return set(_load_routes())
+    except (OSError, ValueError):
+        return set()
+
+
 def get_slack_route(region: str) -> tuple[str, list[str]]:
     """Channel and mentions for `region`, exactly as configured.
 
@@ -38,7 +52,9 @@ def get_slack_route(region: str) -> tuple[str, list[str]]:
         )
 
     routes = _load_routes()
-    route = routes.get(region)
+    # The API takes the region from the UI, which already upper-cases it; a
+    # hand-made request with `uz` must still find the route of `UZ`.
+    route = routes.get(region.strip().upper())
     if not isinstance(route, dict):
         raise RouteNotConfigured(
             f"Region {region} has no Slack route in config/slack_routes.json"

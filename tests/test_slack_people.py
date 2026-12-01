@@ -222,5 +222,65 @@ class PeopleEndpointTests(EngineTestCase):
         self.assertEqual(public.post("/api/slack/people", json={"entries": []}).status_code, 403)
 
 
+class DirectoryTests(EngineTestCase):
+    """The shared per-region directory behind the workspace chips."""
+
+    def setUp(self):
+        super().setUp()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.enterContext(patch("app.local_access.LOCAL_HOSTS", {"127.0.0.1", "testclient"}))
+        storage.initialize()
+        self.client = self.enterContext(
+            TestClient(main.app, base_url="http://127.0.0.1", raise_server_exceptions=False)
+        )
+        main.app.dependency_overrides[get_current_user_id] = lambda: storage.LOCAL_USER_ID
+        self.addCleanup(main.app.dependency_overrides.clear)
+
+    def test_blank_name_does_not_erase_a_known_one(self):
+        """Filing an existing person under a second region keeps the name."""
+        slack_people.remember("U1", "Ilyos Ismoilov", region="UZ")
+        slack_people.remember("U1", "", region="TR")
+        self.assertEqual(slack_people.cached("U1"), "Ilyos Ismoilov")
+        self.assertEqual(slack_people.in_region("TR")[0]["name"], "Ilyos Ismoilov")
+
+    def test_blank_name_does_not_make_a_fetched_entry_expire(self):
+        slack_people.remember("U1", "Ilyos Ismoilov", region="UZ")
+        slack_people.remember("U1", "", region="TR")
+        self.assertFalse(slack_people.is_stale("U1"))
+
+    def test_region_lookup_ignores_case_and_padding(self):
+        slack_people.remember("U1", "Ilyos Ismoilov", region="UZ")
+        self.assertEqual(len(slack_people.in_region(" uz ")), 1)
+
+    def test_directory_renders_a_user_group_label(self):
+        slack_people.remember("<!subteam^S09TG08HJ12>", "@testrs_cis", region="RU")
+        response = self.client.get("/api/slack/people", params={"region": "RU"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json()["names"],
+            {"<!subteam^S09TG08HJ12>": "@testrs_cis"},
+        )
+
+    def test_unknown_region_is_rejected_instead_of_returning_nobody(self):
+        response = self.client.get("/api/slack/people", params={"region": "ZZ"})
+        self.assertEqual(response.status_code, 400, response.text)
+
+    def test_region_with_a_slack_route_is_accepted_without_a_generator_option(self):
+        """`CD` has a channel but no entry in the generator's dropdown."""
+        from app import slack_routes
+
+        with patch.object(slack_routes, "_load_routes", return_value={"CD": {"channel_id": "C1", "user_ids": []}}), \
+                patch.object(main, "configured_regions", return_value={"CD"}):
+            response = self.client.get("/api/slack/people", params={"region": "cd"})
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_lower_case_region_is_accepted(self):
+        slack_people.remember("U1", "Ilyos Ismoilov", region="UZ")
+        response = self.client.get("/api/slack/people", params={"region": "uz"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["people"][0]["id"], "U1")
+
+
 if __name__ == "__main__":
     unittest.main()

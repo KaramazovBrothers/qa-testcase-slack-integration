@@ -9,7 +9,7 @@ This directory holds the environment-specific Slack configuration:
 ## Mentions (who gets pinged)
 
 There is no default mention list and no `region_mentions.json` file. Mentions are
-explicit per send: the workspace "Люди для тегов в Slack" panel sends
+explicit per send: the workspace "People to tag in Slack" panel sends
 `mention_users` with every case, and the generator does not send tags at all.
 An explicitly empty list posts the case without notifying anybody. Slack member
 IDs (`U0123456789`) become `<@…>` notifications; usernames and display names are
@@ -18,6 +18,9 @@ rendered as plain text.
 User lists inside `slack_routes.json` (`user_ids`) are a required key for
 routing validation, but the case sender does **not** read them for mentions —
 only the explicit `mention_users` payload is pinged. The key may be `[]`.
+
+The shared people directory behind that panel is not kept in this directory: it
+lives in the `slack_people` table of the database and is filled from the UI.
 
 ## Channel routing (`slack_routes.json`)
 
@@ -34,14 +37,15 @@ from the generator (`TR`, `KZ`, `RU`, …):
 
 - `channel_id` — **required**. Target channel. In Slack: right-click the
   channel → **Copy link**; the ID is the trailing `C…` segment.
-- `user_ids` — **required**, may be empty. Who to ping for that region. `[]`
-  means the case is posted without notifying anybody, which is a valid choice;
-  omitting the key is a configuration error.
+- `user_ids` — **required**, may be empty. Documentation of who owns the
+  region; it is **not** used for pinging. Omitting the key is a configuration
+  error, but its content never changes who gets notified.
 
 Both keys are mandatory and there is **no fallback**: no `default` entry, no
 `SLACK_CHANNEL_ID` / `SLACK_MENTION_USER_IDS` from the environment. A region that
-is missing, has no channel, or has no `user_ids` makes `POST /slack/send-cases`
-answer `409` with `Region <CODE> has no Slack route in config/slack_routes.json`.
+is missing, has no channel, has no `user_ids`, or has a `user_ids` that is not a
+list makes `POST /slack/send-cases` answer `409` with
+`Region <CODE> has no Slack route in config/slack_routes.json`.
 
 The rule exists because sending a QA request to a guessed channel — or pinging a
 guessed person — is worse than refusing to send.

@@ -92,6 +92,8 @@ def remember(member_id: str, name: str, *, region: str = "", from_slack: bool = 
 
     `from_slack` marks the name as fetched: only those entries expire, so a
     hand-written name is never silently replaced by an empty API answer.
+    A blank name never erases a known one: adding an existing person to another
+    region must not depend on the name lookup having succeeded.
     """
     now = _now().isoformat()
     with storage.connection() as db:
@@ -99,9 +101,10 @@ def remember(member_id: str, name: str, *, region: str = "", from_slack: bool = 
             """INSERT INTO slack_people(slack_user_id,name,region,fetched_at,updated_at)
                VALUES(?,?,?,?,?)
                ON CONFLICT(slack_user_id) DO UPDATE SET
-                   name=excluded.name,
+                   name=coalesce(nullif(excluded.name,''), slack_people.name),
                    region=coalesce(nullif(excluded.region,''), slack_people.region),
-                   fetched_at=excluded.fetched_at,
+                   fetched_at=CASE WHEN excluded.name='' THEN slack_people.fetched_at
+                                   ELSE excluded.fetched_at END,
                    updated_at=excluded.updated_at""",
             (member_id, name, region, now if from_slack else "", now),
         )
@@ -129,13 +132,17 @@ async def resolve(token: Optional[str], member_id: str, *, refresh: bool = False
 
 
 def in_region(region: str) -> list[dict]:
-    """People filed under one region, ordered by name for a stable list."""
+    """People filed under one region, ordered by name for a stable list.
+
+    The code is compared in upper case: `ec` and `EC` are the same region, and a
+    differently spelled query must not return a silently empty panel.
+    """
     with storage.connection() as db:
         rows = db.execute(
             """SELECT slack_user_id, name, region
-               FROM slack_people WHERE region=?
+               FROM slack_people WHERE upper(region)=upper(?)
                ORDER BY (CASE WHEN name='' THEN 1 ELSE 0 END), lower(name), slack_user_id""",
-            (region,),
+            (region.strip(),),
         ).fetchall()
     return [
         {"id": row["slack_user_id"], "name": row["name"],

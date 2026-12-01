@@ -28,6 +28,8 @@ const signature=()=>gen?JSON.stringify(payload()):'';
 const dirty=()=>signature()!==baseline;
 let markedSignature='';function mark(){const current=signature();if(current===baseline){notice('Изменения совпадают с сохранёнными.');return;}if(current===markedSignature)return;markedSignature=current;notice('Есть несохранённые изменения · нажмите «Сохранить».');}
 async function action(fn){if(busy)return;busy=true;$('workspace').inert=true;try{await fn();}catch(e){if(e.reconnect){await slackStatus().catch(()=>{});notice('Slack больше не авторизует отправку. Нажмите «Подключить Slack ↗» и повторите действие.',true);}else notice(e.message,true);}finally{busy=false;$('workspace').inert=false;}}
+// Wall clock of the last POST to Slack: a double click must not post twice.
+let lastSlackSend=0;
 async function listTasks(){const revision=++searchRevision,items=await api('/api/tasks?q='+encodeURIComponent($('search').value)+($('onlyActive').checked?'&active=true':''));if(revision!==searchRevision)return;$('tasks').replaceChildren();for(const item of items){const b=button('',()=>action(()=>selectTask(item.id)),'task');b.dataset.id=item.id;b.dataset.status=item.status||'active';b.setAttribute('aria-current',String(task?.id===item.id));if(item.jira_id)b.append(el('strong',item.jira_id));b.append(el('span',item.title||'Без названия'));if(item.status==='done')b.append(el('em','done'));
 // Drawn from state, not patched afterwards: the list is rebuilt after every save.
 // The sidebar mirrors the open set, so the dot only belongs to that task.
@@ -91,7 +93,9 @@ let directory={},mentionEdits={},slackPeople={};
 const mentionRegion=()=>currentSet?.region||task?.region||'TR';
 const mentionValues=()=>(mentionEdits[mentionRegion()]||[]).map(v=>v.trim()).filter(Boolean);
 function mentionId(value){const m=String(value||'').match(/(?:^|\/team\/|^@|<@)([UW][A-Z0-9]{2,})/);return m?m[1]:null;}
-function mentionLabel(value){const id=mentionId(value);return (id&&slackPeople[id])||value;}
+// A Slack user group (`<!subteam^S…>`) is one tag, not a link: it is stored and
+// sent verbatim, so the label must come from the directory, not from the id.
+function mentionLabel(value){const id=mentionId(value)||String(value||'').trim();return (id&&slackPeople[id])||value;}
 function renderMentions(){const region=mentionRegion(),list=$('mentionList');list.replaceChildren();
 // No default list: who to ping is a decision for each send. The shared
 // directory only offers names, it never fills the field.
@@ -127,7 +131,7 @@ await loadMentions();}
 /** Load the shared directory for the current region plus every known name. */
 async function loadMentions(){const region=mentionRegion();
 try{const data=await api('/api/slack/people?region='+encodeURIComponent(region));
-directory={[region]:(data.people||[]).map(p=>p.id)};
+directory={...directory,[region]:(data.people||[]).map(p=>p.id)};
 slackPeople={...(data.names||{}),...slackPeople};}
 catch(e){$('mentionStatus').textContent='Не удалось загрузить список людей. Обновите страницу.';}
 renderMentions();}
@@ -363,13 +367,16 @@ renderCases();mark();
 const cards=$('cases').children;const node=cards[cards.length-1];if(node){node.scrollIntoView({block:'center'});const heading=node.querySelector('h3');if(heading)heading.focus();}
 notice('Кейс добавлен. Текст взят из генератора; шаги и остальное заполните вручную.');}
 function send(keys){action(async()=>{await saveWork();const selected=cases.filter(c=>keys.includes(c.client_key));const mentions=mentionValues();
+// A second click while Slack is still posting would duplicate every case:
+// the button stays disabled for the whole request, not only the fetch.
+if(Date.now()-lastSlackSend<15000&&!confirm('Предыдущая отправка была меньше 15 секунд назад.\n\nОтправить ещё раз? Кейсы появятся в канале повторно.')){return;}
 // The one place people for tags live is the panel above. Empty means nobody
 // is notified, so ask before a case lands in the channel with no tag at all.
 if(!mentions.length&&!confirm('В «Люди для тегов в Slack» никого нет.\n\nОтправить в Slack без тегов? Кейс попадёт в канал, но никто не получит уведомление.')){notice('Отправка отменена: добавьте людей для тегов и отправьте снова.');return;}
-try{notice('Отправка в Slack…');const result=await api('/slack/send-cases','POST',{region:currentSet.region,operation:currentSet.operation,mention_users:mentions,cases:selected.map(c=>({case_ids:[c.id],title:c.title,text:c.text,comment:c.comment,request_text:c.request_text,licence:caseLicence(c),image_id:imageFor(c)?.id||null}))});notice(`В Slack отправлено кейсов: ${result.sent}.`);}catch(e){notice(e.message+' Автоматического повтора отправки не будет. Проверьте историю перед новой отправкой.',true);}finally{await refreshHistory();}});}
+try{notice('Отправка в Slack…');const result=await api('/slack/send-cases','POST',{region:currentSet.region,operation:currentSet.operation,mention_users:mentions,cases:selected.map(c=>({case_ids:[c.id],title:c.title,text:c.text,comment:c.comment,request_text:c.request_text,licence:caseLicence(c),image_id:imageFor(c)?.id||null}))});lastSlackSend=Date.now();notice(`В Slack отправлено кейсов: ${result.sent}.`);}catch(e){notice(e.message+' Автоматического повтора отправки не будет. Проверьте историю перед новой отправкой.',true);}finally{await refreshHistory();}});}
 $('saveWork').onclick=$('saveCurrent').onclick=()=>action(saveWork);$('newTask').onclick=()=>action(()=>newDraft());$('addAccount').onclick=()=>{accounts.push({id:null,name:'Юзер '+(accounts.length+1),account_id:'',login:'',password:'',kind:'main'});renderAccounts();mark();};$('sendSet').onclick=()=>send((cases||[]).map(c=>c.client_key));$('addCase').onclick=()=>addCase();$('statusFilter').onchange=applyFilter;$('search').oninput=()=>listTasks().catch(e=>notice(e.message,true));$('onlyActive').onchange=()=>listTasks().catch(e=>notice(e.message,true));$('toggleStatus').onclick=()=>action(async()=>{if(!task)return;const result=await api(`/api/tasks/${task.id}/status`,'POST',{});task.status=result.status;showTask();await listTasks();notice(result.status==='done'?'Задача помечена как done.':'Задача снова активна.');});for(const id of ['jiraId','taskTitle'])$(id).oninput=mark;
 $('addMention').onclick=()=>{const region=mentionRegion();if(!Object.hasOwn(mentionEdits,region))mentionEdits[region]=[];mentionEdits[region].push('');renderMentions();mark();};
-$('resetMentions').onclick=()=>{const region=mentionRegion();mentionEdits[region]=(directory[region]||[]).slice();renderMentions();mark();};
+$('resetMentions').onclick=()=>action(async()=>{await loadMentions();const region=mentionRegion();mentionEdits[region]=(directory[region]||[]).slice();renderMentions();mark();});
 $('deleteTask').onclick=()=>action(async()=>{if(!confirm('Точно удалить задачу со всеми кейсами без возможности восстановления?'))return;await api(`/api/tasks/${task.id}`,'DELETE');await newDraft(false);});
 
 async function slackStatus(){const status=await api('/api/slack-status');$('slackStatus').textContent=status.connected?'Slack подключён':'Slack не подключён';}

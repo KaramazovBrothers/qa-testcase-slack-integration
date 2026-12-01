@@ -24,7 +24,7 @@ from app.slack_client import post_message, upload_file
 from app.slack_client import SlackTokenRejected
 from app import webview_apk
 from app.slack_oauth import build_authorize_url, exchange_code
-from app.slack_routes import RouteNotConfigured, get_slack_route
+from app.slack_routes import RouteNotConfigured, configured_regions, get_slack_route
 
 load_dotenv()
 
@@ -167,9 +167,17 @@ class ForgetPersonRequest(BaseModel):
 
 @app.get("/api/slack/people")
 async def slack_people_directory(region: str = "", user_id: CurrentUserId = storage.LOCAL_USER_ID) -> dict:
-    """The shared people directory, optionally limited to one region."""
+    """The shared people directory, optionally limited to one region.
+
+    The region is matched against the configured Slack routes, not against the
+    generator's dropdown: a region that exists in `config/slack_routes.json` is
+    a real region even when the generator does not offer it.
+    """
     if region:
-        people = slack_people.in_region(region)
+        code = region.strip().upper()
+        if code not in configured_regions():
+            raise HTTPException(status_code=400, detail=f"Unknown region: {region}")
+        people = slack_people.in_region(code)
         return {"people": people, "names": {p["id"]: p["name"] or p["id"] for p in people}}
     return {"names": slack_people.all_cached()}
 
