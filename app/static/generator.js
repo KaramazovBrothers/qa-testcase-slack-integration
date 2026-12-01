@@ -1070,7 +1070,7 @@ async function saveStandaloneAccounts() {
       const existing = state.accountOptions.find((item) => [item.account_id, item.login, item.password]
         .every((value, i) => value === values[i]));
       users.push({
-        id: existing?.id || crypto.randomUUID(),
+        id: existing?.id ?? null,
         name: existing?.name || values[1] || values[0] || 'Пользователь',
         kind,
         account_id: values[0],

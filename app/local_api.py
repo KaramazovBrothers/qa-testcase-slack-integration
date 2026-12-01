@@ -134,7 +134,7 @@ class SetInput(Model):
 
 
 class CaseUpdate(CaseInput):
-    test_account_id: str | None = Field(default=None, max_length=100)
+    test_account_id: int | None = Field(default=None, gt=0)
     title: str = Field(default='', min_length=1, max_length=4000)
     text: str = Field(default='', min_length=1, max_length=100000)
     status: Status = 'Not tested'

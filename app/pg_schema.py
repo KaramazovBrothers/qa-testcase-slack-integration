@@ -15,6 +15,52 @@ def _safe(sql: str) -> str:
     return sql
 
 
+# --- In-place upgrades for databases created before a schema change -----------
+# `initialize()` runs these on every start; each block is idempotent and only
+# touches the column it names, so live data survives a type change.
+
+UPGRADE_ACCOUNT_IDS = """
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_name = 'test_accounts'
+                 AND column_name = 'id' AND data_type <> 'integer') THEN
+        -- The owner-scope trigger compares ids as text; drop it and the link
+        -- trigger plus the foreign key, then restore everything below.
+        DROP TRIGGER IF EXISTS case_account_region_insert ON test_cases;
+        DROP TRIGGER IF EXISTS case_account_region_update ON test_cases;
+        ALTER TABLE test_cases DROP CONSTRAINT IF EXISTS test_cases_test_account_id_fkey;
+        -- Older rows carry browser-generated UUIDs. They are renumbered in
+        -- creation order and every case reference follows the same mapping.
+        CREATE TEMPORARY TABLE account_id_map ON COMMIT DROP AS
+            SELECT id AS old_id, row_number() OVER (ORDER BY region, name, id)::integer AS new_id
+            FROM test_accounts;
+        UPDATE test_cases c SET test_account_id = m.new_id::text
+            FROM account_id_map m WHERE c.test_account_id = m.old_id;
+        UPDATE test_accounts a SET id = m.new_id::text
+            FROM account_id_map m WHERE a.id = m.old_id;
+        ALTER TABLE test_accounts ALTER COLUMN id TYPE integer USING id::integer;
+        ALTER TABLE test_cases ALTER COLUMN test_account_id TYPE integer
+            USING nullif(test_account_id, '')::integer;
+        -- A SERIAL column keeps an owned sequence; a converted TEXT column does
+        -- not, so create it explicitly and let the column draw its numbers.
+        IF pg_get_serial_sequence('test_accounts', 'id') IS NULL THEN
+            CREATE SEQUENCE test_accounts_id_seq OWNED BY test_accounts.id;
+            PERFORM setval('test_accounts_id_seq',
+                           coalesce((SELECT max(id) FROM test_accounts), 1));
+        END IF;
+        ALTER TABLE test_accounts ALTER COLUMN id
+            SET DEFAULT nextval(pg_get_serial_sequence('test_accounts', 'id'));
+        ALTER TABLE test_cases
+            ADD CONSTRAINT test_cases_test_account_id_fkey
+            FOREIGN KEY (test_account_id) REFERENCES test_accounts(id) ON DELETE SET NULL;
+    END IF;
+END $$;
+"""
+
+POSTGRES_UPGRADES = (UPGRADE_ACCOUNT_IDS,)
+
+
 CREATE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -79,7 +125,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_set_per_task ON case_sets(task_id);
 CREATE UNIQUE INDEX IF NOT EXISTS set_generation ON case_sets(task_id, generation_key);
 
 CREATE TABLE IF NOT EXISTS test_accounts (
-    id TEXT PRIMARY KEY,
+    id SERIAL PRIMARY KEY,
     owner_user_id INTEGER NOT NULL REFERENCES users(id),
     region TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -118,7 +164,7 @@ CREATE TABLE IF NOT EXISTS test_cases (
     qa_comment TEXT NOT NULL DEFAULT '',
     bug_links TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL,
-    test_account_id TEXT REFERENCES test_accounts(id) ON DELETE SET NULL,
+    test_account_id INTEGER REFERENCES test_accounts(id) ON DELETE SET NULL,
     client_key TEXT,
     image_id INTEGER REFERENCES case_images(id) ON DELETE RESTRICT,
     UNIQUE (set_id, position)

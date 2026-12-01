@@ -87,6 +87,8 @@ def initialize():
 
     with connection() as db:
         db.execute(pg_schema.CREATE_SCHEMA)
+        for statement in pg_schema.POSTGRES_UPGRADES:
+            db.execute(statement)
         db.execute(pg_schema.CREATE_RULES)
         has_rows = db.execute("SELECT count(*) AS n FROM users").fetchone()["n"]
         return {"users": has_rows}

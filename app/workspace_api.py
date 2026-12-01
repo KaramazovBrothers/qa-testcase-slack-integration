@@ -12,7 +12,7 @@ router=APIRouter(prefix='/api/tasks',tags=['Local QA workspace'])
 
 
 class TestAccount(Model):
-    id: str = Field(min_length=1,max_length=100)
+    id: int | None = Field(default=None,gt=0)
     name: str = Field(min_length=1,max_length=200)
     account_id: str = Field(default='',max_length=4000)
     login: str = Field(default='',max_length=4000)
@@ -36,7 +36,7 @@ class TestAccount(Model):
 class AccountSave(Model):
     region: str
     test_accounts: list[TestAccount] = Field(default_factory=list,max_length=100)
-    deleted_account_ids: list[str] = Field(default_factory=list,max_length=100)
+    deleted_account_ids: list[int] = Field(default_factory=list,max_length=100)
 
     @field_validator('region')
     @classmethod
@@ -50,22 +50,30 @@ def read_accounts(db,user_id,region):
 
 
 def save_accounts(db,user_id,region,accounts,deleted):
-    ids=[a.id for a in accounts]
+    ids=[a.id for a in accounts if a.id is not None]
     if len(ids)!=len(set(ids)) or set(ids)&set(deleted):raise HTTPException(422,'Conflicting account IDs')
+    # New accounts have no id yet: the browser sends the credentials and the
+    # database assigns the number. `aliases` maps the id the client used (its
+    # temporary one or the stored one) to the id the cases must reference.
     aliases={}
     for account in accounts:
-        other=db.execute('SELECT * FROM test_accounts WHERE id=?',(account.id,)).fetchone()
+        other=db.execute('SELECT * FROM test_accounts WHERE id=?',(account.id,)).fetchone() if account.id else None
         if other and (other['owner_user_id']!=user_id or other['region']!=region):raise HTTPException(404,'Account not found')
         # Reusing identical manually entered credentials must not create duplicates.
         same=db.execute('SELECT id FROM test_accounts WHERE owner_user_id=? AND region=? AND account_id=? AND login=? AND password=?',
             (user_id,region,account.account_id,account.login,account.password)).fetchone()
         if not other and same:
-            aliases[account.id]=same['id'];continue
-        aliases[account.id]=account.id
-        db.execute('''INSERT INTO test_accounts(id,owner_user_id,region,name,account_id,login,password,kind) VALUES(?,?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET name=excluded.name,account_id=excluded.account_id,
-            login=excluded.login,password=excluded.password,kind=excluded.kind''',
-            (account.id,user_id,region,account.name,account.account_id,account.login,account.password,account.kind))
+            if account.id is not None:aliases[str(account.id)]=same['id']
+            continue
+        if other:
+            db.execute('''UPDATE test_accounts SET name=?,account_id=?,login=?,password=?,kind=? WHERE id=?''',
+                (account.name,account.account_id,account.login,account.password,account.kind,account.id))
+            stored=account.id
+        else:
+            stored=db.execute('''INSERT INTO test_accounts(owner_user_id,region,name,account_id,login,password,kind)
+                VALUES(?,?,?,?,?,?,?)''',
+                (user_id,region,account.name,account.account_id,account.login,account.password,account.kind)).lastrowid
+        if account.id is not None:aliases[str(account.id)]=stored
     for account_id in deleted:
         old=db.execute('SELECT owner_user_id,region FROM test_accounts WHERE id=?',(account_id,)).fetchone()
         # Only an account owned by somebody else (or in another region) is a
@@ -103,7 +111,7 @@ class WorkspaceSave(TaskInput):
     task_id: int | None = Field(default=None,gt=0)
     client_key: str = Field(min_length=1,max_length=100)
     settings: Settings
-    deleted_account_ids: list[str] = Field(default_factory=list,max_length=100)
+    deleted_account_ids: list[int] = Field(default_factory=list,max_length=100)
     set_id: int | None = Field(default=None,gt=0)
     generation_key: str | None = Field(default=None,max_length=100)
     cases: list[SavedCase] | None = Field(default=None,max_length=500)
@@ -161,7 +169,7 @@ def save_workspace(payload: WorkspaceSave, response: Response, user_id: CurrentU
                 db.execute('UPDATE test_cases SET position=position+10000 WHERE set_id=?',(set_id,))
                 kept=[]
                 for position,case in enumerate(payload.cases):
-                    case=case.model_copy(update={"test_account_id":aliases.get(case.test_account_id,case.test_account_id)})
+                    case=case.model_copy(update={"test_account_id":aliases.get(str(case.test_account_id),case.test_account_id)})
                     if case.test_account_id and case.test_account_id not in account_ids:
                         raise HTTPException(422,'Select an account from this task')
                     case_id=case.id
