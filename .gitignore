@@ -17,10 +17,13 @@ secrets/
 *.pem
 *.key
 
-# No markdown in the repository: every *.md (README, agent instructions,
-# handoff notes, DevOps drafts) stays local by default.
+# Agent instructions, handoff notes and DevOps drafts stay local: every *.md is
+# ignored. README.md is the one exception — the repository needs a public
+# deployment guide.
 *.md
 *.markdown
+!/README.md
+!/config/README.md
 
 # Stray file created by a shell redirect; never part of the project.
 1,
