@@ -32,3 +32,24 @@ npm-debug.log*
 
 # macOS Finder metadata
 .DS_Store
+
+# --- Secrets: never commit, never paste into chat ---------------------------
+# Real credentials live in .env (git-ignored) or the company vault only.
+*.env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials*
+*_credentials.json
+config/slack_routes.json
+data/
+*.db
+*.db-*
+*.sqlite*
+# Connection strings with an inline password (postgresql://user:pass@host).
+*connection*.txt
