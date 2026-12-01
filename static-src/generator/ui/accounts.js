@@ -10,6 +10,11 @@ const fieldsFor = (kind) => (kind === 'usd'
   ? ['usdAccount', 'usdLogin', 'usdPassword']
   : ['account', 'login', 'password']);
 
+/** The region the form saves credentials for; never inferred from the DOM alone. */
+export function currentAccountRegion() {
+  return state.accountRegion || $('region').value;
+}
+
 /** Replace every saved-user dropdown with the catalog for the current region. */
 export function setAccountOptions(accounts) {
   state.accountOptions = accounts;
@@ -85,7 +90,7 @@ export async function saveStandaloneAccounts() {
     const response = await fetch('/api/tasks/accounts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ region: $('region').value, test_accounts: users }),
+      body: JSON.stringify({ region: currentAccountRegion(), test_accounts: users }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Проверьте данные пользователя');

@@ -4,7 +4,7 @@ import { amountInputIds, generateCases, validAmountInput } from '../cases/index.
 import { renderCases, caseCopyText, copyText } from '../cases/render.js';
 import { updatePayoutAmount, updateUI } from '../cases/payout.js';
 import { refreshLanguage } from './language.js';
-import { loadAccounts, setAccountOptions, bindAccountPickers, saveStandaloneAccounts } from './accounts.js';
+import { loadAccounts, setAccountOptions, bindAccountPickers, saveStandaloneAccounts, currentAccountRegion } from './accounts.js';
 
 
 /** Generate cases from the current form, honouring the workspace gates. */
@@ -139,8 +139,8 @@ function bindRegionSwitch() {
       updateUI();
       return;
     }
-    state.accountRegion = region;
     for (const id of ['account', 'login', 'password', 'usdAccount', 'usdLogin', 'usdPassword']) $(id).value = '';
+    state.accountRegion = region;
     setAccountOptions([]);
     if (state.workspaceHooks?.onRegionChange) state.workspaceHooks.onRegionChange(region);
     else loadAccounts().catch(accountErrorBridge);
