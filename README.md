@@ -3,9 +3,8 @@
 Генератор QA-тест-кейсов с отправкой в Slack.
 
 Веб-приложение из двух экранов: генератор кейсов (`/`) и рабочее место
-(`/app`), где сохранённые наборы уходят в каналы Slack по регионам.
-Screenshot'ы кейсов прикрепляются к сообщению, ответы из тредов подтягиваются
-обратно (SSE).
+(`/app`), где сохранённые наборы уходят в каналы Slack по регионам. Ответы из
+тредов подтягиваются обратно (SSE).
 
 - Backend: FastAPI + uvicorn, PostgreSQL 16 (единственная поддерживаемая БД).
 - Frontend: ES-модули в `static-src/`, собранный бандл лежит в `app/static/`.
@@ -64,20 +63,20 @@ uvicorn app.main:app --workers 1 --host 127.0.0.1 --port 8000
 
 Все значения — в `.env` (файл в `.gitignore`). Образец: `.env.example`.
 
-| Переменная | Обязательна | Назначение |
-|---|---|---|
-| `QAHELPER_DATABASE_URL` | **да** | строка подключения PostgreSQL |
-| `QAHELPER_TEST_DATABASE_URL` | для тестов | отдельная БД; каждый тест получает свою схему |
-| `SLACK_CLIENT_ID` | для Slack | OAuth-приложение Slack |
-| `SLACK_CLIENT_SECRET` | для Slack | секрет приложения |
-| `SLACK_REDIRECT_URI` | для Slack | `<хост>/slack/oauth/callback` |
-| `SLACK_SIGNING_SECRET` | для `/slack/events` | проверка подписи; без него все события → 401 |
-| `QAHELPER_ACCESS_MODE` | нет | `proxy` — за корпоративным SSO-прокси |
-| `QAHELPER_IDENTITY_HEADER` | при `proxy` | заголовок с email пользователя |
-| `QAHELPER_WEBVIEW_CHANNEL` | нет | канал для запросов сборки WebView |
+Обязательна только `QAHELPER_DATABASE_URL` — строка подключения PostgreSQL, без
+неё приложение не стартует. Для тестов используется `QAHELPER_TEST_DATABASE_URL`:
+отдельная база, в которой каждый тест получает свою схему.
 
-Slack-каналы и упоминания здесь **не** настраиваются — они в `config/slack_routes.json`
-(см. `config/README.md`).
+Slack требует `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` и `SLACK_REDIRECT_URI`
+(адрес `<хост>/slack/oauth/callback`); для `POST /slack/events` нужен ещё
+`SLACK_SIGNING_SECRET`, без него все события отклоняются с кодом 401.
+
+Необязательные: `QAHELPER_ACCESS_MODE=proxy`, если приложение работает за
+корпоративным SSO-прокси, и `QAHELPER_IDENTITY_HEADER` — заголовок с email
+пользователя, который этот прокси проставляет.
+
+Каналы Slack задаются в `config/slack_routes.json`, который хранится в
+репозитории и уже заполнен; описание формата — в `config/README.md`.
 
 ---
 
