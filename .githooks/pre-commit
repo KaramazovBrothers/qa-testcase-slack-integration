@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+command -v gitleaks >/dev/null || { echo 'Install Gitleaks first: brew install gitleaks' >&2; exit 1; }
+gitleaks git --staged --redact --no-banner .

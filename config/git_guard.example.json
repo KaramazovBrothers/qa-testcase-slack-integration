@@ -1,0 +1,5 @@
+{
+  "approval_required_push_urls": [
+    "https://gitlab.com/hglobal/payments/source/cashdesk/qahelper.git"
+  ]
+}

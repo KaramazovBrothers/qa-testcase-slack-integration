@@ -18,6 +18,7 @@ class WebviewTests(EngineTestCase):
         self.path = Path(self.temp.name) / 'data' / 'qa_tests.db'
         storage.initialize()
         storage.save_slack_token(storage.LOCAL_USER_ID, 'fake-user-token')
+        self.enterContext(patch("app.main.get_slack_route", return_value=(webview_apk.CHANNEL, [])))
         # The channel directory normally comes from Slack; seed one person so
         # the per-test schema looks like a used installation.
         with storage.connection() as db:
@@ -171,9 +172,11 @@ class WebviewTests(EngineTestCase):
         self.upload()
         uploader = AsyncMock()
         with patch('app.main.upload_file', uploader):
-            self.client.post('/slack/send-cases', json={
+            response = self.client.post('/slack/send-cases', json={
                 'region': 'TR', 'mention_users': [],
                 'cases': [{'case_ids': [], 'title': 'Plain', 'text': 'Body'}]})
+        # A 409 (missing routing) would also skip the upload: that is a false pass.
+        self.assertEqual(response.status_code, 200, response.text)
         uploader.assert_not_awaited()
 
     def test_a_licence_case_without_a_build_does_not_upload(self):

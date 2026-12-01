@@ -53,3 +53,5 @@ data/
 *.sqlite*
 # Connection strings with an inline password (postgresql://user:pass@host).
 *connection*.txt
+# Local Git guard allowlist (per-machine, not shared).
+/config/git_guard.local.json

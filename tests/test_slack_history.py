@@ -162,6 +162,43 @@ class SlackHistoryTests(EngineTestCase):
         self.assertEqual(self.history()[0]['ts'],'1.2')
         self.assertEqual(self.sender.await_count,3)
 
+    def test_second_case_timeout_preserves_first(self):
+        """A timeout on the second case must not lose the first case's send."""
+        self.sender.side_effect = [
+            {'channel': 'C_ACTUAL', 'ts': '1700000000.000001'},
+            {'channel': 'C_ACTUAL', 'ts': '1700000000.000002'},
+            {'channel': 'C_ACTUAL', 'ts': '1700000000.000003'},
+            httpx.ReadTimeout('unknown second body delivery'),
+        ]
+        response = self.client.post('/slack/send-cases', json={
+            'region': 'TR', 'mention_users': [], 'cases': [
+                {'title': 'A', 'text': 'Body A', 'case_ids': [self.a]},
+                {'title': 'B', 'text': 'Body B', 'case_ids': [self.b]},
+            ],
+        })
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(len(self.history()), 1)
+        self.assertEqual(self.history(1), [])
+
+    def test_upload_failure_preserves_acknowledged_body(self):
+        """An upload error must keep the already posted body recorded."""
+        self.sender.side_effect = [
+            {'channel': 'C_ACTUAL', 'ts': '1700000000.000001'},
+            {'channel': 'C_ACTUAL', 'ts': '1700000000.000002'},
+        ]
+        with patch.object(main.case_images, 'read_image', return_value={'id': 1}), \
+             patch.object(main.case_images, 'for_slack', return_value={'filename': 'test.png', 'content': b'test'}), \
+             patch.object(main, 'upload_file', AsyncMock(side_effect=httpx.ReadTimeout('upload'))) as upload:
+            response = self.client.post('/slack/send-cases', json={
+                'region': 'TR', 'mention_users': [], 'cases': [
+                    {'title': 'A', 'text': 'Body A', 'case_ids': [self.a], 'image_id': 1},
+                ],
+            })
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(len(self.history()), 1)
+        self.assertEqual(self.history()[0]['ts'], '1700000000.000002')
+        upload.assert_awaited_once()
+
     def test_invalid_binding_rejected_before_posting(self):
         self.assertEqual(self.send([self.a,999999]).status_code,404)
         self.assertEqual(self.send([-1]).status_code,422)
@@ -209,6 +246,28 @@ class SlackPermalinkClientTests(unittest.TestCase):
                                      ({'ok':True},200,ValueError)]:
             with self.subTest(payload=payload,status=status),self.assertRaises(error):
                 self.call_with_response(payload,status)
+
+
+class SlackPostFailureTests(unittest.TestCase):
+    """A failed HTTP status must not be retried blindly inside post_message."""
+
+    def test_http_failures_do_not_blindly_repeat_post(self):
+        for status in (429, 500):
+            with self.subTest(status=status):
+                calls = []
+                real_client = httpx.AsyncClient
+
+                def handle(request):
+                    calls.append(request)
+                    return httpx.Response(status, json={'ok': False}, headers={'Retry-After': '1'})
+
+                def client(**kwargs):
+                    return real_client(transport=httpx.MockTransport(handle), **kwargs)
+
+                with patch.object(slack_client.httpx, 'AsyncClient', side_effect=client):
+                    with self.assertRaises(httpx.HTTPStatusError):
+                        asyncio.run(slack_client.post_message('fake-user-token', 'C_TEST', 'test'))
+                self.assertEqual(len(calls), 1)
 
 
 if __name__=='__main__':

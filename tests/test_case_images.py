@@ -150,6 +150,7 @@ class SendOrderTests(EngineTestCase):
         main.app.dependency_overrides[get_current_user_id] = lambda: storage.LOCAL_USER_ID
         self.addCleanup(main.app.dependency_overrides.clear)
         storage.save_slack_token(storage.LOCAL_USER_ID, "xoxp-test")
+        self.enterContext(patch("app.main.get_slack_route", return_value=("C_TEST", [])))
 
     def test_picture_is_uploaded_after_the_body_and_before_comments(self):
         saved = self.client.post("/api/tasks/save", json={
