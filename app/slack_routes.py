@@ -5,8 +5,8 @@ region must name its own channel and its own people. There is deliberately no
 "default" entry and no environment fallback, because sending a QA request to a
 guessed channel, or pinging a guessed person, is worse than refusing to send.
 
-The file is environment-specific and git-ignored; `slack_routes.example.json`
-shows the shape.
+The file is tracked in Git so a plain clone can send cases; it holds workspace
+channel IDs, which are configuration rather than secrets.
 """
 
 import json

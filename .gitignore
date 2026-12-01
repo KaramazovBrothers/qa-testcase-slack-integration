@@ -5,7 +5,6 @@ __pycache__/
 .pytest_cache/
 .idea/
 .vscode/
-config/slack_routes.json
 
 # Local QA data, database journals, secrets and exports
 data/
@@ -46,7 +45,6 @@ npm-debug.log*
 secrets/
 credentials*
 *_credentials.json
-config/slack_routes.json
 data/
 *.db
 *.db-*
