@@ -32,7 +32,10 @@ async function listTasks(){const revision=++searchRevision,items=await api('/api
 // Drawn from state, not patched afterwards: the list is rebuilt after every save.
 // The sidebar mirrors the open set, so the dot only belongs to that task.
 const count=String(item.id)===currentTaskId()?unreadCount():0;if(count){b.dataset.replies='new';b.append(el('span',count>1?`+${count}`:'новый ответ','replies-dot'));}
-$('tasks').append(b);}}function adoptSet(value){currentSet=value;setImage=value?.default_image||null;generationKey=value?.generation_key||null;removedSends={};replyBaseline={};caseReplies={};cases=value?value.cases.map(c=>({...c,client_key:c.client_key||uuid()})):null;for(const c of cases||[])if(c.id)setReplyBaseline(c);linkAccounts();renderMentions();renderCaseShots();renderCases();restoreTaskReplies();if(value&&value.id){startReplyStream();}else{stopReplyStream();}}
+$('tasks').append(b);}}function adoptSet(value){currentSet=value;setImage=value?.default_image||null;generationKey=value?.generation_key||null;removedSends={};replyBaseline={};caseReplies={};cases=value?value.cases.map(c=>({...c,client_key:c.client_key||uuid()})):null;for(const c of cases||[])if(c.id)setReplyBaseline(c);linkAccounts();renderMentions();renderCaseShots();renderCases();restoreTaskReplies();if(value&&value.id){startReplyStream();}else{stopReplyStream();}
+// The region directory belongs to the task being opened, not to whatever was
+// loaded at startup: reload it so the panel offers this region's people.
+loadMentions().catch(()=>{});}
 async function listSets(){return task?await api(`/api/tasks/${task.id}/sets`):[];}
 function showTask(){ $('jiraId').value=task?.jira_id||'';$('taskTitle').value=task?.title||'';$('deleteTask').hidden=!task;const toggle=$('toggleStatus');toggle.hidden=!task;const done=task?.status==='done';toggle.textContent='Статус: '+(task?.status||'active');toggle.classList.toggle('done',!!done);toggle.setAttribute('aria-pressed',String(!!done));toggle.title=done?'Вернуть в активные':'Пометить как done';$('dates').textContent=task?`Изменена ${date(task.updated_at)}`:'Черновик · ещё не сохранён';gen.lockRegion(!!task?.region);}
 async function selectTask(id){stash();const key='task:'+id;const saved=unstash(key);
