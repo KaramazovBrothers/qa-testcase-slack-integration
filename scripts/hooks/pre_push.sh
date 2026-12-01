@@ -17,9 +17,12 @@ except (OSError, ValueError, KeyError, TypeError):
     sys.exit('Protected destination not configured')
 PYCONF
   # No persistent approval or environment flag. Interactive owner approval for each push.
-  printf 'Corporate GitLab push: type APPROVE GITLAB PUSH to authorize once: ' >/dev/tty
+  printf 'Corporate GitLab push: type approve (or апрув) to authorize once: ' >/dev/tty
   IFS= read -r approval </dev/tty
-  [ "$approval" = 'APPROVE GITLAB PUSH' ] || exit 1
+  case "$(printf '%s' "$approval" | tr '[:upper:]' '[:lower:]')" in
+   approve|апрув) ;;
+   *) exit 1;;
+  esac
   ;;
 esac
 command -v gitleaks >/dev/null || { echo 'Gitleaks missing' >&2; exit 1; }
