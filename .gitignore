@@ -29,3 +29,6 @@ secrets/
 # Node tooling for the frontend build/tests
 node_modules/
 npm-debug.log*
+
+# macOS Finder metadata
+.DS_Store
