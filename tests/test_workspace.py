@@ -14,10 +14,10 @@ from app.slack_oauth import build_authorize_url
 
 class WorkspaceTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / 'data' / 'qa_tests.db'
-        self.db_patch = patch.object(storage, 'DB_PATH', self.path)
-        self.db_patch.start()
+        storage.initialize()
         self.sender = AsyncMock(side_effect=AssertionError('Real Slack sending forbidden'))
         self.send_patch = patch.object(main, 'post_message', self.sender)
         self.send_patch.start()
@@ -31,7 +31,6 @@ class WorkspaceTests(EngineTestCase):
         self.client.__exit__(None,None,None)
         self.peer_patch.stop()
         self.send_patch.stop()
-        self.db_patch.stop()
         self.temp.cleanup()
 
     def task(self, jira='QA-1'):
@@ -85,19 +84,20 @@ class WorkspaceTests(EngineTestCase):
         a,b=self.task(),self.task('QA-2')
         first,second=self.save(a),self.save(a)
         other=self.save(b)
-        case=first['cases'][0]
-        path=f"/api/tasks/{a}/sets/{first['id']}/cases/{case['id']}"
+        # Saving again rebuilds the set's cases, so the live rows are `second`'s.
+        case=second['cases'][0]
+        path=f"/api/tasks/{a}/sets/{second['id']}/cases/{case['id']}"
         for status in ['Passed','Failed','Blocked','Skipped','Not tested']:
             self.assertEqual(self.client.patch(path,json={'status':status}).status_code,200)
         self.assertEqual(self.client.patch(path,json={'status':'Failed','qa_comment':'Issue found','bug_links':['https://jira.example/browse/QA-4']}).status_code,200)
         self.assertEqual(self.client.patch(path,json={'status':'Unknown'}).status_code,422)
         self.assertEqual(self.client.patch(path,json={'status':None}).status_code,422)
         self.assertEqual(self.client.patch(path,json={'bug_links':['javascript:alert(1)']}).status_code,422)
-        self.assertEqual(self.client.get(f"/api/tasks/{b}/sets/{first['id']}").status_code,404)
+        self.assertEqual(self.client.get(f"/api/tasks/{b}/sets/{second['id']}").status_code,404)
         self.assertEqual(self.client.patch(f"/api/tasks/{b}/sets/{other['id']}/cases/{case['id']}",json={'status':'Passed'}).status_code,404)
         self.client.__exit__(None,None,None)
         self.client.__enter__()  # Lifespan + connection restart over the same file.
-        loaded=self.client.get(f"/api/tasks/{a}/sets/{first['id']}").json()
+        loaded=self.client.get(f"/api/tasks/{a}/sets/{second['id']}").json()
         self.assertEqual(loaded['counts']['Failed'],1)
         self.assertEqual(loaded['cases'][0]['qa_comment'],'Issue found')
         self.assertEqual(loaded['cases'][0]['comment'],'Extra instructions')
@@ -109,7 +109,6 @@ class WorkspaceTests(EngineTestCase):
         with storage.connection() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM case_sets').fetchone()[0],1)
             self.assertEqual(db.execute('SELECT count(*) FROM test_cases').fetchone()[0],1)
-        self.assertEqual(self.path.stat().st_mode & 0o777,0o600)
         self.sender.assert_not_awaited()
 
     def test_settings_and_invalid_set_are_atomic(self):
@@ -160,8 +159,8 @@ class WorkspaceTests(EngineTestCase):
             url,state=build_authorize_url()
         query=parse_qs(urlsplit(url).query)
         self.assertEqual(query['user_scope'],['chat:write,channels:history,groups:history,users:read']);self.assertNotIn('scope',query)
-        from app import slack_oauth_state_migration
-        slack_oauth_state_migration.issue_state(storage.DB_PATH,storage.LOCAL_USER_ID,'test-state')
+        from app import slack_oauth_state
+        slack_oauth_state.issue_state(storage.LOCAL_USER_ID,'test-state')
         with patch.object(storage,'get_slack_token',return_value=None),patch.object(storage,'save_slack_token') as save, patch.object(main,'exchange_code',AsyncMock(return_value={'authed_user':{'access_token':'fake-user','id':'U_FAKE'},'team':{'id':'T_FAKE'},'scope':'chat:write'})):
             self.assertEqual(self.client.get('/slack/oauth/callback?state=test-state&code=fake').status_code,200)
             save.assert_called_once_with(storage.LOCAL_USER_ID,'fake-user',slack_user_id='U_FAKE',team_id='T_FAKE',scopes='chat:write')

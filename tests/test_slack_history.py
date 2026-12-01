@@ -12,9 +12,9 @@ from tests.pg_support import EngineTestCase
 
 class SlackHistoryTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, 'DB_PATH', Path(self.temp.name) / 'qa.db'))
         self.enterContext(patch('app.local_access.LOCAL_HOSTS', {'127.0.0.1','testclient'}))
         storage.initialize()
         storage.save_slack_token(storage.LOCAL_USER_ID, 'fake-user-token')
@@ -104,7 +104,7 @@ class SlackHistoryTests(EngineTestCase):
 
     def test_lookup_failure_commits_first_and_retry_never_posts(self):
         async def fail(*args):
-            # Read the row straight from SQLite: calling the API from inside a
+            # Read the row straight from the database: calling the API inside a
             # mocked client would nest a request inside the running one.
             with storage.connection() as db:
                 pending = dict(db.execute('SELECT * FROM slack_sends ORDER BY id').fetchone())
@@ -178,15 +178,6 @@ class SlackHistoryTests(EngineTestCase):
         self.lookup.assert_not_awaited();self.sender.assert_not_awaited()
         path=f"{self.path}/cases/{self.a}/slack-sends/{item['id']}/permalink"
         self.assertEqual(self.client.post(path,headers={'host':'public.ngrok.app'}).status_code,403)
-
-    def test_existing_database_upgrade_is_additive(self):
-        with storage.connection() as db:
-            db.executescript('DROP TABLE slack_send_cases; DROP TABLE slack_sends;')
-        storage.initialize();storage.initialize()
-        self.assertEqual(self.client.get(self.path).json()['cases'][0]['text'],'Body A')
-        self.assertEqual(self.send().status_code,200)
-        self.assertEqual(len(self.history()),1)
-
 
 class SlackPermalinkClientTests(unittest.TestCase):
     def call_with_response(self, payload, status=200):

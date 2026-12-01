@@ -12,10 +12,9 @@ from tests.pg_support import EngineTestCase
 
 class TaskStatusTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / 'data' / 'qa_tests.db'
-        self.db_patch = patch.object(storage, 'DB_PATH', self.path)
-        self.db_patch.start()
         self.client = TestClient(main.app, base_url='http://127.0.0.1:8000')
         self.peer_patch = patch(
             'app.local_access.LOCAL_HOSTS', {'localhost', '127.0.0.1', '::1', 'testclient'}
@@ -26,7 +25,6 @@ class TaskStatusTests(EngineTestCase):
     def tearDown(self):
         self.client.__exit__(None, None, None)
         self.peer_patch.stop()
-        self.db_patch.stop()
         self.temp.cleanup()
 
     def create(self, jira):

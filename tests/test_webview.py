@@ -13,12 +13,19 @@ from tests.pg_support import EngineTestCase
 
 class WebviewTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / 'data' / 'qa_tests.db'
-        self.db_patch = patch.object(storage, 'DB_PATH', self.path)
-        self.db_patch.start()
         storage.initialize()
         storage.save_slack_token(storage.LOCAL_USER_ID, 'fake-user-token')
+        # The channel directory normally comes from Slack; seed one person so
+        # the per-test schema looks like a used installation.
+        with storage.connection() as db:
+            db.execute(
+                "INSERT INTO channel_people(channel,slack_user_id,name,created_at)"
+                " VALUES(?,?,?,?)",
+                (webview_apk.CHANNEL, 'U03V08KDU31', 'Denys Denysenko', '2026-11-03T00:00:00Z'),
+            )
         # Never touch the real Slack workspace from a test.
         self.sender = AsyncMock(return_value={'ok': True, 'ts': '1700000000.000001'})
         # Both the WebView router and /slack/send-cases post messages; keep
@@ -40,7 +47,6 @@ class WebviewTests(EngineTestCase):
         self.peer_patch.stop()
         for item in self.patches:
             item.stop()
-        self.db_patch.stop()
         self.temp.cleanup()
 
     def upload(self, licence='pinco', payload=b'APKDATA', name='build.apk'):

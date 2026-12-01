@@ -15,17 +15,18 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app import main, storage
+from tests.pg_support import EngineTestCase
 from app.current_user import get_current_user_id
 
 PROXY_ENV = {"QAHELPER_ACCESS_MODE": "proxy"}
 HEADER = "x-auth-request-email"
 
 
-class ProxyModeTests(unittest.TestCase):
+class ProxyModeTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, "DB_PATH", Path(self.temp.name) / "qa.db"))
         storage.initialize()
         # The proxy terminates TLS and forwards headers; the app sees a
         # non-loopback host and peer in that case.
@@ -92,13 +93,13 @@ class ProxyModeTests(unittest.TestCase):
         self.assertEqual(missing.status_code, 401)
 
 
-class LocalModeTests(unittest.TestCase):
+class LocalModeTests(EngineTestCase):
     """The proxy header must mean nothing while the app runs on loopback."""
 
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, "DB_PATH", Path(self.temp.name) / "qa.db"))
         storage.initialize()
         self.enterContext(patch("app.local_access.LOCAL_HOSTS", {'127.0.0.1', 'testclient'}))
         self.client = self.enterContext(

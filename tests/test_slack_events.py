@@ -67,11 +67,11 @@ class SignatureTests(EngineTestCase):
             slack_events.verify_signature(SECRET, "not-a-number", "v0=x", b"{}")
 
 
-class EventsEndpointTests(unittest.TestCase):
+class EventsEndpointTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, 'DB_PATH', Path(self.temp.name) / 'qa.db'))
         self.enterContext(patch('app.local_access.LOCAL_HOSTS', {'127.0.0.1', 'testclient'}))
         self.enterContext(patch.dict('os.environ', {'SLACK_SIGNING_SECRET': SECRET}))
         storage.initialize()

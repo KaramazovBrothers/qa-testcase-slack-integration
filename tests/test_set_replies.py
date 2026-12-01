@@ -18,9 +18,8 @@ from tests.pg_support import EngineTestCase
 
 class SetRepliesTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
-        self.db_patch = patch.object(storage, 'DB_PATH', Path(self.temp.name) / 'data' / 'qa_tests.db')
-        self.db_patch.start()
         self.peer = patch('app.local_access.LOCAL_HOSTS', {'localhost', '127.0.0.1', '::1', 'testclient'})
         self.peer.start()
         self.client = TestClient(main.app, base_url='http://127.0.0.1:8000')
@@ -29,7 +28,6 @@ class SetRepliesTests(EngineTestCase):
     def tearDown(self):
         self.client.__exit__(None, None, None)
         self.peer.stop()
-        self.db_patch.stop()
         self.temp.cleanup()
 
     def _task_with_set(self):

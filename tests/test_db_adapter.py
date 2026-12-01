@@ -1,8 +1,8 @@
-"""The SQLite/PostgreSQL adapter must serve both schema shapes.
+"""The PostgreSQL adapter must keep the row/cursor contract the code uses.
 
 `slack_events` has no `id` column (its key is `event_id`). The adapter used to
-append `RETURNING id` to *every* INSERT, so a PostgreSQL write to that table
-failed and the import silently lost rows. These tests keep that fixed.
+append `RETURNING id` to *every* INSERT, so a write to that table failed. These
+tests keep that fixed.
 """
 
 import unittest

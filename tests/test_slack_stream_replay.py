@@ -12,13 +12,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import slack_stream, storage
+from tests.pg_support import EngineTestCase
 
 
-class ReplyReplayTests(unittest.TestCase):
+class ReplyReplayTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, "DB_PATH", Path(self.temp.name) / "qa.db"))
         storage.initialize()
 
     def test_published_reply_is_replayable_for_another_worker(self):

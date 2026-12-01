@@ -28,7 +28,7 @@ from app.slack_routes import RouteNotConfigured, get_slack_route
 
 load_dotenv()
 
-from app import slack_events, storage, slack_history, slack_oauth_state_migration, slack_people
+from app import slack_events, storage, slack_history, slack_oauth_state, slack_people
 from app import case_images, slack_stream
 from app.current_user import CurrentUserId
 from app.local_api import router as local_router
@@ -266,12 +266,12 @@ async def slack_oauth_start(user_id: CurrentUserId = storage.LOCAL_USER_ID) -> R
         url, state = build_authorize_url()
     except KeyError as exc:
         raise HTTPException(status_code=500, detail=f"Missing env var: {exc.args[0]}") from exc
-    slack_oauth_state_migration.issue_state(storage.DB_PATH, user_id, state)
+    slack_oauth_state.issue_state(user_id, state)
     return RedirectResponse(url)
 
 @app.get("/slack/oauth/callback", response_class=HTMLResponse)
 async def slack_oauth_callback(code: str, state: str) -> str:
-    user_id = slack_oauth_state_migration.consume_state(storage.DB_PATH, state)
+    user_id = slack_oauth_state.consume_state(state)
     if user_id is None:
         raise HTTPException(status_code=400, detail="Invalid or expired OAuth state")
 
@@ -315,7 +315,7 @@ async def slack_events_endpoint(request: Request) -> JSONResponse:
     Public by design (Slack posts from its own servers), so the request is
     authenticated by the signing secret instead of the local-access middleware.
     Slack requires an answer within three seconds; the work here is a few
-    SQLite statements, so it stays synchronous and fast.
+    SQL statements, so it stays synchronous and fast.
     """
     body = await request.body()
     try:

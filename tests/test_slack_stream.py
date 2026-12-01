@@ -4,9 +4,10 @@ import json
 import unittest
 
 from app import slack_stream
+from tests.pg_support import EngineTestCase
 
 
-class SlackStreamTests(unittest.TestCase):
+class SlackStreamTests(EngineTestCase):
     def tearDown(self):
         # A test must never leak a subscriber into the next one.
         for queue in list(slack_stream._subscribers):

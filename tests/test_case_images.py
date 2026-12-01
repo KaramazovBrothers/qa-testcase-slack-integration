@@ -15,6 +15,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app import case_images, main, storage
+from tests.pg_support import EngineTestCase
 from app.current_user import get_current_user_id
 
 # A real 120x90 PNG (Pillow rejects a hand-assembled one when decoding), so
@@ -25,11 +26,11 @@ PNG = base64.b64decode(
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 16
 
 
-class CaseImageApiTests(unittest.TestCase):
+class CaseImageApiTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, "DB_PATH", Path(self.temp.name) / "qa.db"))
         storage.initialize()
         self.enterContext(patch("app.local_access.LOCAL_HOSTS", {"127.0.0.1", "testclient"}))
         self.client = self.enterContext(
@@ -134,13 +135,13 @@ class CaseImageApiTests(unittest.TestCase):
         self.assertTrue(name.endswith(".png"))
 
 
-class SendOrderTests(unittest.TestCase):
+class SendOrderTests(EngineTestCase):
     """The picture must arrive right after the case body message."""
 
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, "DB_PATH", Path(self.temp.name) / "qa.db"))
         storage.initialize()
         self.enterContext(patch("app.local_access.LOCAL_HOSTS", {"127.0.0.1", "testclient"}))
         self.client = self.enterContext(

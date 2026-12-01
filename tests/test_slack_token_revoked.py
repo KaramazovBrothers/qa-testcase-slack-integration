@@ -13,17 +13,18 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app import main, slack_client, storage
+from tests.pg_support import EngineTestCase
 from app.current_user import get_current_user_id
 
 
 _JIRA_SEQ = itertools.count(1)
 
 
-class SlackTokenRevokedTests(unittest.TestCase):
+class SlackTokenRevokedTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, "DB_PATH", Path(self.temp.name) / "qa.db"))
         storage.initialize()
         self.enterContext(patch("app.local_access.LOCAL_HOSTS", {"127.0.0.1", "testclient"}))
         self.client = self.enterContext(

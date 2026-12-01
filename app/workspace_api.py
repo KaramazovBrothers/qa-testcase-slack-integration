@@ -1,6 +1,6 @@
 """One transactional Save operation for draft or existing QA work."""
 import json
-import sqlite3
+import psycopg
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import Field, field_validator, model_validator
 from app import storage
@@ -68,7 +68,9 @@ def save_accounts(db,user_id,region,accounts,deleted):
             (account.id,user_id,region,account.name,account.account_id,account.login,account.password,account.kind))
     for account_id in deleted:
         old=db.execute('SELECT owner_user_id,region FROM test_accounts WHERE id=?',(account_id,)).fetchone()
-        if old and tuple(old)!=(user_id,region):raise HTTPException(404,'Account not found')
+        # Only an account owned by somebody else (or in another region) is a
+        # foreign code; an id that no longer exists is simply nothing to delete.
+        if old and (old['owner_user_id'],old['region'])!=(user_id,region):raise HTTPException(404,'Account not found')
         db.execute('DELETE FROM test_accounts WHERE id=? AND owner_user_id=? AND region=?',(account_id,user_id,region))
     return aliases
 
@@ -187,5 +189,5 @@ def save_workspace(payload: WorkspaceSave, response: Response, user_id: CurrentU
             result=storage.decode(require_task(db,task_id,user_id),'settings')
             result['test_accounts']=read_accounts(db,user_id,region)
             return {'task':result,'set':get_set(db,task_id,set_id,user_id) if set_id else None}
-    except sqlite3.IntegrityError as exc:
+    except psycopg.errors.UniqueViolation as exc:
         raise HTTPException(409,'Conflicting Jira ID or record reference') from exc

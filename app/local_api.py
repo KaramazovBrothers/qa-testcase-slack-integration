@@ -1,7 +1,7 @@
 """Owner-scoped local QA workspace API; the generator remains browser-owned."""
 import json
 import re
-import sqlite3
+import psycopg
 from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import urlsplit
@@ -213,7 +213,7 @@ def list_tasks(q: str = Query(default='', max_length=80),
         return [dict(r) for r in db.execute(
             "SELECT id,jira_id,title,status,created_at,updated_at FROM tasks "
             # Case-insensitive search without instr()/strpos(): LIKE with lower()
-            # behaves the same in SQLite and PostgreSQL.
+            # behaves the same in PostgreSQL.
             "WHERE owner_user_id=? AND ("
             "? = '' OR lower(coalesce(jira_id,'')) LIKE lower(?) "
             "OR lower(title) LIKE lower(?)) "
@@ -225,6 +225,20 @@ def list_tasks(q: str = Query(default='', max_length=80),
             (user_id, q.strip(), f'%{q.strip()}%', f'%{q.strip()}%', 1 if active else 0))]
 
 
+def _conflict(exc):
+    """True for the unique violations the API turns into 409.
+
+    A Jira ID is unique per owner and compared case-insensitively
+    (`tasks_owner_jira_ci`). Every other unique violation keeps its own
+    meaning (client_key, positions, ...), so only this index maps to 409.
+    """
+    diag = getattr(exc, 'diag', None)
+    return bool(diag) and diag.constraint_name in {
+        'tasks_owner_jira_ci', 'tasks_owner_user_id_jira_id_key',
+    }
+
+
+
 @router.post('', status_code=201)
 def create_task(payload: TaskInput, user_id: CurrentUserId = storage.LOCAL_USER_ID):
     try:
@@ -234,7 +248,9 @@ def create_task(payload: TaskInput, user_id: CurrentUserId = storage.LOCAL_USER_
             jira_id,title=task_identity(db,payload,user_id)
             cursor = db.execute('INSERT INTO tasks(owner_user_id,jira_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?)', (user_id,jira_id,title,payload.status,stamp,stamp))
             return storage.decode(require_task(db,cursor.lastrowid,user_id),'settings')
-    except sqlite3.IntegrityError as exc:
+    except psycopg.errors.UniqueViolation as exc:
+        if not _conflict(exc):
+            raise
         raise HTTPException(409, 'Jira ID already exists') from exc
 
 
@@ -257,7 +273,9 @@ def update_task(task_id: int, payload: TaskInput, user_id: CurrentUserId = stora
             status = payload.status if 'status' in payload.model_fields_set else existing['status']
             db.execute('UPDATE tasks SET jira_id=?,title=?,status=?,updated_at=? WHERE id=?', (jira_id,title,status,now(),task_id))
             return storage.decode(require_task(db,task_id,user_id),'settings')
-    except sqlite3.IntegrityError as exc:
+    except psycopg.errors.UniqueViolation as exc:
+        if not _conflict(exc):
+            raise
         raise HTTPException(409, 'Jira ID already exists') from exc
 
 

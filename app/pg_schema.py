@@ -1,18 +1,10 @@
-"""Schema v13 for PostgreSQL, plus an import of the local SQLite file.
+"""Schema v13 for PostgreSQL.
 
-Until now the schema was built by replaying twelve SQLite migrations on start.
-Postgres starts from this snapshot instead: one set of statements that create
-exactly the same tables, and the same version number so the application code
-does not need to know which engine it is talking to.
-
-`import_sqlite` copies an existing `qa_tests.db` into the new database: every
-table keeps its ids and timestamps, and booleans stored as 0/1 stay integers.
+The database is created from this snapshot: one set of statements that create
+the tables, rules and the schema version row.
 """
 
 from __future__ import annotations
-
-import sqlite3
-from pathlib import Path
 
 
 def user_version(db) -> int:
@@ -45,6 +37,12 @@ CREATE TABLE IF NOT EXISTS users (
     UNIQUE (auth_provider, auth_subject)
 );
 
+-- Reserved local identity used when no SSO proxy identifies the person.
+INSERT INTO users(id, auth_provider, auth_subject, display_name, created_at, updated_at)
+VALUES (1, 'local', 'local-qa', 'Local QA', '', '')
+ON CONFLICT (id) DO NOTHING;
+SELECT setval(pg_get_serial_sequence('users', 'id'), 1, true);
+
 CREATE TABLE IF NOT EXISTS tasks (
     id SERIAL PRIMARY KEY,
     owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -60,6 +58,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     UNIQUE (owner_user_id, client_key)
 );
 CREATE INDEX IF NOT EXISTS tasks_owner_updated ON tasks(owner_user_id, updated_at DESC);
+-- A Jira ID is compared case-insensitively, as the SQLite build did.
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_owner_jira_ci
+    ON tasks(owner_user_id, lower(jira_id));
 CREATE INDEX IF NOT EXISTS tasks_owner_status ON tasks(owner_user_id, status, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS case_sets (
@@ -293,87 +294,22 @@ DROP TRIGGER IF EXISTS slack_link_owner_insert ON slack_send_cases;
 CREATE TRIGGER slack_link_owner_insert BEFORE INSERT ON slack_send_cases
 FOR EACH ROW EXECUTE FUNCTION qahelper_slack_link_owner();
 
+-- A send with no case left (the whole task was deleted) must not linger: the
+-- SQLite build did this with an AFTER DELETE trigger.
+CREATE OR REPLACE FUNCTION qahelper_drop_unlinked_send() RETURNS trigger AS $$
+BEGIN
+    DELETE FROM slack_sends s
+    WHERE s.id = OLD.send_id
+      AND NOT EXISTS (SELECT 1 FROM slack_send_cases l WHERE l.send_id = OLD.send_id);
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS delete_unlinked_slack_send ON slack_send_cases;
+CREATE TRIGGER delete_unlinked_slack_send AFTER DELETE ON slack_send_cases
+FOR EACH ROW EXECUTE FUNCTION qahelper_drop_unlinked_send();
+
 DROP TRIGGER IF EXISTS slack_link_owner_update ON slack_send_cases;
 CREATE TRIGGER slack_link_owner_update BEFORE UPDATE ON slack_send_cases
 FOR EACH ROW EXECUTE FUNCTION qahelper_slack_link_owner();
 """
-
-# Ids come from the source database, so every sequence must be moved past them.
-RESET_SEQUENCES = """
-SELECT setval(pg_get_serial_sequence('users','id'),
-              coalesce((SELECT max(id) FROM users), 1));
-SELECT setval(pg_get_serial_sequence('tasks','id'),
-              coalesce((SELECT max(id) FROM tasks), 1));
-SELECT setval(pg_get_serial_sequence('case_sets','id'),
-              coalesce((SELECT max(id) FROM case_sets), 1));
-SELECT setval(pg_get_serial_sequence('test_cases','id'),
-              coalesce((SELECT max(id) FROM test_cases), 1));
-SELECT setval(pg_get_serial_sequence('slack_sends','id'),
-              coalesce((SELECT max(id) FROM slack_sends), 1));
-SELECT setval(pg_get_serial_sequence('slack_replies','id'),
-              coalesce((SELECT max(id) FROM slack_replies), 1));
-SELECT setval(pg_get_serial_sequence('slack_stream_events','id'),
-              coalesce((SELECT max(id) FROM slack_stream_events), 1));
-SELECT setval(pg_get_serial_sequence('case_images','id'),
-              coalesce((SELECT max(id) FROM case_images), 1));
-"""
-
-# Insert order follows the foreign keys; the columns are listed explicitly so a
-# column added later cannot silently shift the values.
-IMPORT_ORDER = (
-    ("users", "id,auth_provider,auth_subject,display_name,created_at,updated_at,"
-              "slack_token,slack_user_id,slack_team_id,slack_scopes,slack_token_issued_at"),
-    ("tasks", "id,owner_user_id,jira_id,title,created_at,updated_at,settings,region,"
-              "client_key,status"),
-    ("case_sets", "id,task_id,name,created_at,settings,region,operation,mention_users,"
-                  "generation_key"),
-    ("test_accounts", "id,owner_user_id,region,name,account_id,login,password,kind"),
-    ("case_images", "id,owner_user_id,set_id,filename,media_type,size_bytes,content,"
-                    "is_default,created_at,updated_at"),
-    ("test_cases", "id,set_id,position,title,text,comment,request_text,status,"
-                   "qa_comment,bug_links,updated_at,test_account_id,client_key,image_id"),
-    ("slack_sends", "id,owner_user_id,channel,ts,sent_at,permalink,permalink_error,"
-                    "permalink_checked_at,thread_ts,own_ts"),
-    ("slack_send_cases", "send_id,case_id"),
-    ("slack_replies", "id,send_id,event_id,channel,thread_ts,ts,author_id,author_name,"
-                      "text,received_at"),
-    ("slack_events", "event_id,event_type,received_at,outcome"),
-    ("slack_stream_events", "id,event_id,payload,created_at"),
-    ("slack_oauth_states", "state,user_id,created_at,expires_at"),
-    ("slack_people", "slack_user_id,name,team_id,region,fetched_at,updated_at"),
-    ("webview_apks", "licence,filename,size_bytes,content,uploaded_at,uploaded_by"),
-    ("channel_people", "channel,slack_user_id,name,created_at"),
-)
-
-
-def import_sqlite(db, db_path: Path) -> dict:
-    """Copy a local SQLite database into an empty PostgreSQL schema.
-
-    Tables that do not exist in the source are skipped, so a database from an
-    older build still imports. Every table is copied in one statement per
-    table; ids, timestamps and blobs are preserved as they are.
-    """
-    source = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    source.row_factory = sqlite3.Row
-    copied = {}
-    try:
-        existing = {row[0] for row in source.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
-        for table, columns in IMPORT_ORDER:
-            if table not in existing:
-                continue
-            rows = source.execute(f"SELECT {columns} FROM {table}").fetchall()
-            if not rows:
-                copied[table] = 0
-                continue
-            placeholders = ",".join("%s" for _ in columns.split(","))
-            db.executemany(
-                f"INSERT INTO {table}({columns}) VALUES({placeholders})",
-                [tuple(row) for row in rows],
-            )
-            copied[table] = len(rows)
-        db.execute(RESET_SEQUENCES)
-        db.commit()
-    finally:
-        source.close()
-    return copied

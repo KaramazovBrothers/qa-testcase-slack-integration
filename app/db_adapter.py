@@ -1,28 +1,20 @@
-"""One connection layer for both engines.
+"""PostgreSQL access layer for the application.
 
-The rest of the application keeps using `storage.connection()` and plain SQL.
-This module provides the PostgreSQL flavour of that same object: `?`
-placeholders, `cursor.lastrowid` after an INSERT, `rowcount`, `INSERT OR IGNORE`
-and `BEGIN IMMEDIATE`. Without `QAHELPER_DATABASE_URL` everything stays on the
-local SQLite file, exactly as before.
+The rest of the application keeps writing plain SQL with `?` placeholders
+through `storage.connection()`. This module turns that into psycopg work:
+`?`→`%s`, `cursor.lastrowid` after an INSERT, `rowcount`, and `INSERT OR IGNORE`
+→ `ON CONFLICT DO NOTHING`. Rows behave like `sqlite3.Row` (name and index
+access), so existing call sites need no changes.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import sqlite3
 from contextlib import contextmanager
 from typing import Iterator, Optional
 
-import re
-
 _INSERT_TARGET = re.compile(r"INSERT\s+INTO\s+([A-Za-z0-9_\"]+)", re.IGNORECASE)
-
-SQLITE = "sqlite"
-POSTGRES = "postgres"
-
-_ENGINE_OVERRIDE: Optional[str] = None
 
 # SQLite-only phrases the shared SQL uses, and what PostgreSQL needs instead.
 _REWRITES = (
@@ -77,19 +69,8 @@ def database_url() -> str:
     return (os.getenv("QAHELPER_DATABASE_URL") or "").strip()
 
 
-def engine() -> str:
-    # `set_engine()` lets tests point the same code at a throwaway database.
-    return _ENGINE_OVERRIDE or (POSTGRES if database_url() else SQLITE)
-
-
-def set_engine(name: Optional[str]) -> None:
-    """Force an engine (or clear the override with None)."""
-    global _ENGINE_OVERRIDE
-    _ENGINE_OVERRIDE = name
-
-
 def connect_url(url: str):
-    """Open one explicit URL, bypassing the module-wide engine choice."""
+    """Open one explicit URL, bypassing the environment."""
     import psycopg
     from psycopg.rows import dict_row
 
@@ -129,7 +110,7 @@ class Cursor:
     def _wrap(self, row):
         # sqlite3.Row supports both row["name"] and row[0]; psycopg dict_row
         # only supports the first, so rows are given the sqlite behaviour.
-        if row is None or isinstance(row, (sqlite3.Row, Row)):
+        if row is None or isinstance(row, Row):
             return row
         if isinstance(row, dict):
             return Row(row)
@@ -216,12 +197,11 @@ class PostgresConnection:
                 "SELECT table_name FROM information_schema.columns "
                 "WHERE table_schema = current_schema() AND column_name = 'id'"
             )
-            tables = {row[0] for row in cur.fetchall()}
+            # The pool hands back dict rows; a raw connection gives tuples.
+            tables = {next(iter(row.values())) if isinstance(row, dict) else row[0]
+                      for row in cur.fetchall()}
         self._id_tables = tables
         return tables
-
-    def executescript(self, script: str):
-        raise NotImplementedError("PostgreSQL schema is created from app.pg_schema")
 
     # -- transaction --------------------------------------------------------
     def commit(self):
@@ -240,10 +220,10 @@ class PostgresConnection:
 
 @contextmanager
 def connection(url: Optional[str] = None) -> Iterator[object]:
-    """Same contract as `storage.connection`: commit on success, close always.
+    """Commit on success, roll back on error.
 
-    `url` (used by tests) targets a specific database instead of the one from
-    the environment.
+    Production code goes through `storage.connection()`, which pools. This
+    helper is for tests and one-off URLs, so it opens a plain connection.
     """
     import psycopg
 
@@ -254,11 +234,3 @@ def connection(url: Optional[str] = None) -> Iterator[object]:
             yield wrapped
     finally:
         raw.close()
-
-
-def sqlite_connection(path):
-    """The original SQLite connection, untouched by the adapter."""
-    db = sqlite3.connect(path, timeout=10)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
-    return db

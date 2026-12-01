@@ -13,6 +13,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app import main, storage
+from tests.pg_support import EngineTestCase
 from app.current_user import get_current_user_id
 
 # Paths that must never be served to a request arriving through the tunnel.
@@ -32,11 +33,11 @@ PROTECTED = [
 ]
 
 
-class LocalAccessTests(unittest.TestCase):
+class LocalAccessTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, "DB_PATH", Path(self.temp.name) / "qa.db"))
         # Simulate a request that reached the app through the public tunnel.
         self.enterContext(patch("app.local_access.LOCAL_HOSTS", {"127.0.0.1", "testclient"}))
         self.client = self.enterContext(

@@ -14,6 +14,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from app import main, slack_people, storage
+from tests.pg_support import EngineTestCase
 from app.current_user import get_current_user_id
 from app.mentions import extract_member_id, normalize_mentions
 
@@ -61,11 +62,11 @@ class LinkParsingTests(unittest.TestCase):
         self.assertEqual(normalize_mentions([value]), [value])
 
 
-class PeopleCacheTests(unittest.TestCase):
+class PeopleCacheTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, "DB_PATH", Path(self.temp.name) / "qa.db"))
         storage.initialize()
 
     def test_remember_then_read_from_cache(self):
@@ -116,11 +117,11 @@ class DisplayNameTests(unittest.TestCase):
         self.assertEqual(slack_people.display_name({}), "")
 
 
-class ResolveTests(unittest.IsolatedAsyncioTestCase):
+class ResolveTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, "DB_PATH", Path(self.temp.name) / "qa.db"))
         storage.initialize()
 
     async def test_slack_result_is_returned_and_cached(self):
@@ -173,11 +174,11 @@ class ResolveTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await slack_people.fetch_user("token", "U1"))
 
 
-class PeopleEndpointTests(unittest.TestCase):
+class PeopleEndpointTests(EngineTestCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.enterContext(patch.object(storage, "DB_PATH", Path(self.temp.name) / "qa.db"))
         self.enterContext(patch("app.local_access.LOCAL_HOSTS", {"127.0.0.1", "testclient"}))
         storage.initialize()
         self.client = self.enterContext(

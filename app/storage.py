@@ -1,171 +1,95 @@
-"""Local, transactional SQLite storage for the QA workspace.
+"""PostgreSQL storage for the QA workspace.
 
-The Slack user token is persisted (schema v6) so it survives restarts; the
-handle never leaves this process, and the database file is created 0600.
+The application runs on PostgreSQL only: `QAHELPER_DATABASE_URL` names the
+database and the schema is created from `app.pg_schema`. The Slack user token is
+persisted per user (schema v13) so it survives restarts.
 """
 import json
-import os
-import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Optional
+
+import psycopg
+from psycopg import rows as psycopg_rows
 
 LOCAL_USER_ID = 1
 
-DB_PATH = Path(__file__).resolve().parent.parent / 'data' / 'qa_tests.db'
-
-# The file a first PostgreSQL start imports from. It stays the project-relative
-# path even when `DB_PATH` is patched to a scratch database by the tests.
-LEGACY_SQLITE_PATH = DB_PATH
-
-# Tests point this at a scratch database (Postgres URL or SQLite file) without
-# touching the environment or the real file.
-DATABASE_URL: Optional[str] = None
+# One pool per database URL, created on first use. A request opens and closes a
+# connection immediately, so without a pool every API call paid a full TCP+auth
+# round trip.
+_POOLS: dict = {}
+_POOL_MIN, _POOL_MAX = 1, 8
 
 
-def _engine() -> str:
-    """`postgres` when QAHELPER_DATABASE_URL is set, otherwise the local file."""
+def _database_url() -> str:
     from app import db_adapter as database
 
-    if DATABASE_URL:
-        return database.POSTGRES if DATABASE_URL.startswith('postgres') else database.SQLITE
-    return database.engine()
+    url = database.database_url()
+    if not url:
+        raise RuntimeError(
+            "QAHELPER_DATABASE_URL is not set: this build runs on PostgreSQL only"
+        )
+    return url
 
 
-def uses_postgres() -> bool:
-    return _engine() == "postgres"
+def use_database_url(url) -> None:
+    """Compatibility no-op: tests must connect explicitly via `test_connection`."""
+    raise NotImplementedError("pass a URL to storage.test_connection(url) instead")
 
 
-def use_database_url(url: Optional[str]) -> None:
-    """Bind storage to an explicit URL (tests) or back to the environment."""
-    global DATABASE_URL
-    DATABASE_URL = url
+def _pool(url: str):
+    pool = _POOLS.get(url)
+    if pool is None:
+        from psycopg_pool import ConnectionPool
+
+        pool = ConnectionPool(
+            url, min_size=_POOL_MIN, max_size=_POOL_MAX, open=True,
+            kwargs={"autocommit": False, "row_factory": psycopg_rows.dict_row},
+        )
+        _POOLS[url] = pool
+    return pool
 
 
 @contextmanager
 def connection():
-    """One connection for either engine; callers keep using plain SQL."""
+    """One PostgreSQL connection with the application's SQL contract."""
+    pool = _pool(_database_url())
+    raw = pool.getconn()
+    wrapped = _wrap(raw)
+    try:
+        with raw:  # commits on clean exit, rolls back on an exception
+            yield wrapped
+    finally:
+        pool.putconn(raw)
+
+
+def _wrap(raw):
     from app import db_adapter as database
 
-    if _engine() == database.POSTGRES:
-        with database.connection(DATABASE_URL) as conn:
-            yield conn
-        return
-    db = database.sqlite_connection(DB_PATH)
-    try:
-        with db:
-            yield db
-    finally:
-        db.close()
+    return database.PostgresConnection(raw)
+
+
+@contextmanager
+def test_connection(url: str):
+    """A connection to an explicit database (tests), not the pooled one."""
+    from app import db_adapter as database
+
+    with database.connection(url) as conn:
+        yield conn
 
 
 def initialize():
-    """Create the schema for the configured engine (SQLite file or PostgreSQL)."""
-    if uses_postgres():
-        return initialize_postgres()
-    backup_existing = DB_PATH.exists() and DB_PATH.stat().st_size > 0
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # Create the file with private permissions from its first byte.
-    fd = os.open(DB_PATH, os.O_CREAT | os.O_RDWR, 0o600)
-    os.close(fd)
-    DB_PATH.chmod(0o600)
-    with connection() as db:
-        # Guard against a database written by a newer build, not against the
-        # version this code is about to migrate to.
-        from app.ownership_migration import LATEST_SCHEMA_VERSION
-        if db.execute('PRAGMA user_version').fetchone()[0] > LATEST_SCHEMA_VERSION:
-            raise RuntimeError('Database schema is newer than this application')
-        db.executescript('''
-        CREATE TABLE IF NOT EXISTS tasks (
-            id INTEGER PRIMARY KEY, jira_id TEXT NOT NULL UNIQUE COLLATE NOCASE,
-            title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-            settings TEXT NOT NULL DEFAULT '{}'
-        );
-        CREATE TABLE IF NOT EXISTS case_sets (
-            id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-            name TEXT NOT NULL, created_at TEXT NOT NULL, settings TEXT NOT NULL,
-            region TEXT NOT NULL, operation TEXT NOT NULL, mention_users TEXT
-        );
-        CREATE INDEX IF NOT EXISTS sets_task ON case_sets(task_id);
-        CREATE TABLE IF NOT EXISTS test_cases (
-            id INTEGER PRIMARY KEY, set_id INTEGER NOT NULL REFERENCES case_sets(id) ON DELETE CASCADE,
-            position INTEGER NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL,
-            comment TEXT NOT NULL DEFAULT '', request_text TEXT,
-            status TEXT NOT NULL DEFAULT 'Not tested'
-                CHECK(status IN ('Not tested','Passed','Failed','Blocked','Skipped')),
-            qa_comment TEXT NOT NULL DEFAULT '', bug_links TEXT NOT NULL DEFAULT '[]',
-            updated_at TEXT NOT NULL, UNIQUE(set_id, position)
-        );
-        CREATE INDEX IF NOT EXISTS cases_set ON test_cases(set_id);
-        CREATE TABLE IF NOT EXISTS slack_sends (
-            id INTEGER PRIMARY KEY,
-            channel TEXT NOT NULL, ts TEXT NOT NULL, sent_at TEXT NOT NULL,
-            permalink TEXT, permalink_error TEXT,
-            permalink_checked_at TEXT,
-            thread_ts TEXT,
-            own_ts TEXT NOT NULL DEFAULT '[]'
-        );
-        CREATE TABLE IF NOT EXISTS slack_send_cases (
-            send_id INTEGER NOT NULL REFERENCES slack_sends(id) ON DELETE CASCADE,
-            case_id INTEGER NOT NULL REFERENCES test_cases(id) ON DELETE CASCADE,
-            PRIMARY KEY(send_id, case_id)
-        );
-        CREATE INDEX IF NOT EXISTS slack_send_cases_case ON slack_send_cases(case_id);
-        CREATE TABLE IF NOT EXISTS slack_replies (
-            id INTEGER PRIMARY KEY,
-            send_id INTEGER NOT NULL REFERENCES slack_sends(id) ON DELETE CASCADE,
-            event_id TEXT,
-            channel TEXT NOT NULL,
-            thread_ts TEXT NOT NULL,
-            ts TEXT NOT NULL,
-            author_id TEXT,
-            author_name TEXT,
-            text TEXT NOT NULL DEFAULT '',
-            received_at TEXT NOT NULL,
-            UNIQUE(send_id, ts)
-        );
-        CREATE INDEX IF NOT EXISTS replies_send ON slack_replies(send_id);
-        CREATE INDEX IF NOT EXISTS replies_thread ON slack_replies(channel, thread_ts);
-        CREATE TABLE IF NOT EXISTS slack_events (
-            event_id TEXT PRIMARY KEY,
-            event_type TEXT NOT NULL,
-            received_at TEXT NOT NULL,
-            outcome TEXT NOT NULL
-        );
-        CREATE TRIGGER IF NOT EXISTS delete_unlinked_slack_send
-        AFTER DELETE ON slack_send_cases
-        BEGIN
-            DELETE FROM slack_sends WHERE id=OLD.send_id
-              AND NOT EXISTS (SELECT 1 FROM slack_send_cases WHERE send_id=OLD.send_id);
-        END;
+    """Create the v13 schema on an empty database.
 
-        ''')
-    from app.ownership_migration import migrate
-    migrate(DB_PATH, backup_existing)
-    from app.workflow_migration import migrate as migrate_workflow
-    migrate_workflow(DB_PATH, backup_existing)
-    from app.region_accounts_migration import migrate as migrate_accounts
-    migrate_accounts(DB_PATH, backup_existing)
-    from app.single_set_migration import migrate as migrate_single_set
-    migrate_single_set(DB_PATH, backup_existing)
-    from app.slack_replies_migration import migrate as migrate_slack_replies
-    migrate_slack_replies(DB_PATH, backup_existing)
-    from app.slack_token_migration import migrate as migrate_slack_token
-    migrate_slack_token(DB_PATH, backup_existing)
-    from app.slack_oauth_state_migration import migrate as migrate_oauth_state
-    migrate_oauth_state(DB_PATH, backup_existing)
-    from app.slack_people_migration import migrate as migrate_slack_people
-    migrate_slack_people(DB_PATH, backup_existing)
-    from app.task_status_migration import migrate as migrate_task_status
-    migrate_task_status(DB_PATH, backup_existing)
-    from app.webview_apk_migration import migrate as migrate_webview_apk
-    migrate_webview_apk(DB_PATH, backup_existing)
-    from app.slack_stream_migration import migrate as migrate_slack_stream
-    migrate_slack_stream(DB_PATH, backup_existing)
-    from app.case_images_migration import migrate as migrate_case_images
-    migrate_case_images(DB_PATH, backup_existing)
-    DB_PATH.chmod(0o600)
+    `pg_schema` holds the resulting schema, so no migration replay is needed.
+    """
+    from app import pg_schema
+
+    with connection() as db:
+        db.execute(pg_schema.CREATE_SCHEMA)
+        db.execute(pg_schema.CREATE_RULES)
+        has_rows = db.execute("SELECT count(*) AS n FROM users").fetchone()["n"]
+        return {"users": has_rows}
 
 
 def decode(row, *fields):
@@ -202,7 +126,7 @@ def ensure_user(provider: str, subject: str, display_name: str = '') -> Optional
     """Return the id of this authenticated person, creating the row once.
 
     A new account starts empty: it sees no tasks until it creates its own, and
-    the migration made the local QA user (id 1) a separate identity on purpose.
+    the local QA user (id 1) is a separate identity on purpose.
     """
     provider = (provider or '').strip()
     subject = (subject or '').strip()
@@ -263,29 +187,3 @@ def mark_slack_token_invalid(user_id: int) -> None:
             "UPDATE users SET slack_token=NULL, updated_at=? WHERE id=?",
             (datetime.now(timezone.utc).isoformat(), user_id),
         )
-
-
-def initialize_postgres():
-    """Create the v13 schema on an empty database, or import the local file.
-
-    The replay of twelve SQLite migrations is not needed here: `pg_schema` holds
-    the resulting schema. On a fresh database with a local `qa_tests.db` next to
-    it, the rows are imported once so a move keeps the existing work.
-    """
-    from app import pg_schema
-
-    with connection() as db:
-        db.execute(pg_schema.CREATE_SCHEMA)
-        db.execute(pg_schema.CREATE_RULES)
-        has_rows = db.execute("SELECT count(*) AS n FROM users").fetchone()["n"]
-        if has_rows:
-            return {"users": has_rows, "imported": False}
-        # `DB_PATH` is a path under SQLite but a URL under PostgreSQL (tests
-        # point it at a scratch database), so the legacy file is resolved
-        # explicitly rather than by trusting the attribute type.
-        legacy = LEGACY_SQLITE_PATH
-        legacy = legacy if isinstance(legacy, Path) and legacy.exists() and legacy.stat().st_size > 0 else None
-        if legacy is not None:
-            imported = pg_schema.import_sqlite(db, legacy)
-            return {"imported": True, **imported}
-    return {"imported": False}

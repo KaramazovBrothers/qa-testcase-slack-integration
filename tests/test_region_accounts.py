@@ -1,11 +1,14 @@
 import unittest
-import test_unified_save
+from tests import test_unified_save
 from app import storage,main
 from app.current_user import get_current_user_id
+from tests.pg_support import EngineTestCase
 
 
-class RegionAccountsTests(unittest.TestCase):
-    setUp=test_unified_save.UnifiedSaveTests.setUp
+class RegionAccountsTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        test_unified_save.UnifiedSaveTests.setup_workspace(self)
     draft=test_unified_save.UnifiedSaveTests.draft
     save=test_unified_save.UnifiedSaveTests.save
     with_cases=test_unified_save.UnifiedSaveTests.with_cases

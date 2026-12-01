@@ -1,16 +1,17 @@
 import copy
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch, AsyncMock
 from fastapi.testclient import TestClient
 from app import main, storage
+from tests.pg_support import EngineTestCase
 
 
-class UnifiedSaveTests(unittest.TestCase):
+class UnifiedSaveTests(EngineTestCase):
     def setUp(self):
-        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
-        self.enterContext(patch.object(storage,'DB_PATH',Path(temp.name)/'qa.db'))
+        super().setUp()
+        self.setup_workspace()
+
+    def setup_workspace(self):
         self.enterContext(patch('app.local_access.LOCAL_HOSTS',{'127.0.0.1','testclient'}))
         self.sender=self.enterContext(patch.object(main,'post_message',AsyncMock(side_effect=AssertionError('No real Slack'))))
         self.client=self.enterContext(TestClient(main.app,base_url='http://127.0.0.1'))

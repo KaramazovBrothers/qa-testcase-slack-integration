@@ -13,8 +13,9 @@ python3 scripts/build_static.py --validate
 echo "==> committed bundle is up to date"
 python3 scripts/build_static.py --check
 
-echo "==> python tests"
-.venv/bin/python -m unittest discover -s tests
+echo "==> python tests (PostgreSQL)"
+QAHELPER_TEST_DATABASE_URL="${QAHELPER_TEST_DATABASE_URL:-postgresql:///qahelper_test}" \
+  .venv/bin/python -m unittest discover -s tests
 
 echo "==> frontend unit tests"
 npm test

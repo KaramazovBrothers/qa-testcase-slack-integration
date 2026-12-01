@@ -5,25 +5,19 @@ second person act as them, and an OAuth callback must only ever bind a token
 to the user who started that flow.
 """
 
-import sqlite3
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-from app import main, slack_oauth_state_migration, storage
+from app import main, slack_oauth_state, storage
+from tests.pg_support import EngineTestCase
 
 
-class PerUserTokenTests(unittest.TestCase):
+class PerUserTokenTests(EngineTestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / "qa.db"
-        self.enterContext(patch.object(storage, "DB_PATH", self.path))
+        super().setUp()
         self.enterContext(patch("app.local_access.LOCAL_HOSTS", {"127.0.0.1", "testclient"}))
-        storage.initialize()
         with storage.connection() as db:
             db.execute(
                 "INSERT INTO users(id,auth_provider,auth_subject,display_name,created_at,updated_at)"
@@ -65,43 +59,39 @@ class PerUserTokenTests(unittest.TestCase):
         self.assertIsNotNone(identity["issued_at"])
 
     def test_state_is_bound_to_the_user_who_started_it(self):
-        slack_oauth_state_migration.issue_state(self.path, 2, "state-for-two")
-        self.assertEqual(slack_oauth_state_migration.consume_state(self.path, "state-for-two"), 2)
+        slack_oauth_state.issue_state(2, "state-for-two")
+        self.assertEqual(slack_oauth_state.consume_state("state-for-two"), 2)
 
     def test_state_is_single_use(self):
-        slack_oauth_state_migration.issue_state(self.path, 1, "once")
-        self.assertEqual(slack_oauth_state_migration.consume_state(self.path, "once"), 1)
-        self.assertIsNone(slack_oauth_state_migration.consume_state(self.path, "once"))
+        slack_oauth_state.issue_state(1, "once")
+        self.assertEqual(slack_oauth_state.consume_state("once"), 1)
+        self.assertIsNone(slack_oauth_state.consume_state("once"))
 
     def test_unknown_state_is_rejected(self):
-        self.assertIsNone(slack_oauth_state_migration.consume_state(self.path, "never-issued"))
+        self.assertIsNone(slack_oauth_state.consume_state("never-issued"))
 
     def test_expired_state_is_rejected(self):
-        slack_oauth_state_migration.issue_state(self.path, 1, "stale")
+        slack_oauth_state.issue_state(1, "stale")
         with storage.connection() as db:
             db.execute(
                 "UPDATE slack_oauth_states SET expires_at='2000-01-01T00:00:00+00:00' WHERE state=?",
                 ("stale",),
             )
-        self.assertIsNone(slack_oauth_state_migration.consume_state(self.path, "stale"))
+        self.assertIsNone(slack_oauth_state.consume_state("stale"))
 
     def test_states_do_not_leak_between_users(self):
-        slack_oauth_state_migration.issue_state(self.path, 1, "a")
-        slack_oauth_state_migration.issue_state(self.path, 2, "b")
-        self.assertEqual(slack_oauth_state_migration.consume_state(self.path, "a"), 1)
-        self.assertEqual(slack_oauth_state_migration.consume_state(self.path, "b"), 2)
+        slack_oauth_state.issue_state(1, "a")
+        slack_oauth_state.issue_state(2, "b")
+        self.assertEqual(slack_oauth_state.consume_state("a"), 1)
+        self.assertEqual(slack_oauth_state.consume_state("b"), 2)
 
 
-class PerUserCallbackTests(unittest.TestCase):
+class PerUserCallbackTests(EngineTestCase):
     """The callback binds the token to the user recorded against the state."""
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / "qa.db"
-        self.enterContext(patch.object(storage, "DB_PATH", self.path))
+        super().setUp()
         self.enterContext(patch("app.local_access.LOCAL_HOSTS", {"127.0.0.1", "testclient"}))
-        storage.initialize()
         with storage.connection() as db:
             db.execute(
                 "INSERT INTO users(id,auth_provider,auth_subject,display_name,created_at,updated_at)"
@@ -119,7 +109,7 @@ class PerUserCallbackTests(unittest.TestCase):
         })
 
     def test_callback_writes_the_token_to_the_state_owner(self):
-        slack_oauth_state_migration.issue_state(self.path, 2, "for-two")
+        slack_oauth_state.issue_state(2, "for-two")
         with patch.object(main, "exchange_code", self._exchange("tok-two", "U_TWO")):
             response = self.client.get("/slack/oauth/callback?state=for-two&code=c")
         self.assertEqual(response.status_code, 200)
@@ -127,11 +117,11 @@ class PerUserCallbackTests(unittest.TestCase):
         self.assertIsNone(storage.get_slack_token(1))
 
     def test_two_users_get_two_independent_tokens(self):
-        slack_oauth_state_migration.issue_state(self.path, 1, "s1")
+        slack_oauth_state.issue_state(1, "s1")
         with patch.object(main, "exchange_code", self._exchange("tok-one", "U_ONE")):
             self.client.get("/slack/oauth/callback?state=s1&code=c1")
 
-        slack_oauth_state_migration.issue_state(self.path, 2, "s2")
+        slack_oauth_state.issue_state(2, "s2")
         with patch.object(main, "exchange_code", self._exchange("tok-two", "U_TWO")):
             self.client.get("/slack/oauth/callback?state=s2&code=c2")
 
@@ -139,7 +129,7 @@ class PerUserCallbackTests(unittest.TestCase):
         self.assertEqual(storage.get_slack_token(2), "tok-two")
 
     def test_replayed_callback_cannot_rebind(self):
-        slack_oauth_state_migration.issue_state(self.path, 1, "replay")
+        slack_oauth_state.issue_state(1, "replay")
         with patch.object(main, "exchange_code", self._exchange("tok-one", "U_ONE")):
             self.assertEqual(
                 self.client.get("/slack/oauth/callback?state=replay&code=c").status_code, 200
@@ -166,17 +156,9 @@ class PerUserCallbackTests(unittest.TestCase):
         self.assertIsNone(storage.get_slack_token(2))
 
 
-class TokenPrivacyTests(unittest.TestCase):
+class TokenPrivacyTests(EngineTestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / "qa.db"
-        self.enterContext(patch.object(storage, "DB_PATH", self.path))
-        storage.initialize()
-
-    def test_database_file_is_private(self):
-        storage.save_slack_token(1, "secret-token")
-        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        super().setUp()
 
     def test_token_never_appears_in_slack_status(self):
         storage.save_slack_token(1, "secret-token")
