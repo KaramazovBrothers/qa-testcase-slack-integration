@@ -87,8 +87,7 @@ def is_stale(member_id: str) -> bool:
     return _now() - fetched > CACHE_TTL
 
 
-def remember(member_id: str, name: str, *, team_id: Optional[str] = None,
-             region: str = "", from_slack: bool = True) -> None:
+def remember(member_id: str, name: str, *, region: str = "", from_slack: bool = True) -> None:
     """Store or update one person in the shared directory.
 
     `from_slack` marks the name as fetched: only those entries expire, so a
@@ -97,15 +96,14 @@ def remember(member_id: str, name: str, *, team_id: Optional[str] = None,
     now = _now().isoformat()
     with storage.connection() as db:
         db.execute(
-            """INSERT INTO slack_people(slack_user_id,name,team_id,region,fetched_at,updated_at)
-               VALUES(?,?,?,?,?,?)
+            """INSERT INTO slack_people(slack_user_id,name,region,fetched_at,updated_at)
+               VALUES(?,?,?,?,?)
                ON CONFLICT(slack_user_id) DO UPDATE SET
                    name=excluded.name,
-                   team_id=coalesce(excluded.team_id, slack_people.team_id),
                    region=coalesce(nullif(excluded.region,''), slack_people.region),
                    fetched_at=excluded.fetched_at,
                    updated_at=excluded.updated_at""",
-            (member_id, name, team_id, region, now if from_slack else "", now),
+            (member_id, name, region, now if from_slack else "", now),
         )
 
 
@@ -126,7 +124,7 @@ async def resolve(token: Optional[str], member_id: str, *, refresh: bool = False
     if not name:
         return stored
     # Do not overwrite a name the user typed; only fill a blank one.
-    remember(member_id, stored or name, team_id=user.get("team_id"), from_slack=not stored)
+    remember(member_id, stored or name, from_slack=not stored)
     return stored or name
 
 
@@ -134,13 +132,13 @@ def in_region(region: str) -> list[dict]:
     """People filed under one region, ordered by name for a stable list."""
     with storage.connection() as db:
         rows = db.execute(
-            """SELECT slack_user_id, name, team_id, region
+            """SELECT slack_user_id, name, region
                FROM slack_people WHERE region=?
                ORDER BY (CASE WHEN name='' THEN 1 ELSE 0 END), lower(name), slack_user_id""",
             (region,),
         ).fetchall()
     return [
-        {"id": row["slack_user_id"], "name": row["name"], "team_id": row["team_id"],
+        {"id": row["slack_user_id"], "name": row["name"],
          "region": row["region"]}
         for row in rows
     ]

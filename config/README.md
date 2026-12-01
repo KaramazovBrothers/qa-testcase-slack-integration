@@ -19,6 +19,12 @@ User lists inside `slack_routes.json` (`user_ids`) are a required key for
 routing validation, but the case sender does **not** read them for mentions —
 only the explicit `mention_users` payload is pinged. The key may be `[]`.
 
+The people shown for a region come from the `slack_people` table, not from this
+file. That directory is a convenience list in the workspace panel: clicking a
+name adds it to the current task, «Взять всех из региона» copies the whole
+region at once, and nothing is pinged automatically. An entry may also be a
+Slack user group (`<!subteam^S…>`), which renders as `@group-name`.
+
 ## Channel routing (`slack_routes.json`)
 
 `slack_routes.json` is **in Git**: it carries the real channel IDs so that a

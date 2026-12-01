@@ -70,7 +70,7 @@ class PeopleCacheTests(EngineTestCase):
         storage.initialize()
 
     def test_remember_then_read_from_cache(self):
-        slack_people.remember("U1", "Ilyos Ismoilov", team_id="T1")
+        slack_people.remember("U1", "Ilyos Ismoilov")
         self.assertEqual(slack_people.cached("U1"), "Ilyos Ismoilov")
         self.assertFalse(slack_people.is_stale("U1"))
 

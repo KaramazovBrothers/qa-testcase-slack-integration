@@ -104,7 +104,15 @@ input.onblur=()=>resolveMention(region,index,input,label);
 const label=el('span',mentionLabel(value),'mention-name');
 const remove=button('Исключить',()=>{mentionEdits[region].splice(index,1);renderMentions();mark();});
 row.append(input,label,remove);list.append(row);});
-$('mentionStatus').textContent=mentionEdits[region].length?'':'Никто не будет отмечен.';}
+$('mentionStatus').textContent=mentionEdits[region].length?'':'Никто не будет отмечен.';renderDirectory(region,mentionEdits[region]);}
+// The shared directory of the region: who is usually pinged here. Clicking a
+// name adds it to this task only; the directory itself is not modified.
+function renderDirectory(region,chosen){const box=$('mentionDirectory');if(!box)return;box.replaceChildren();const ids=(directory[region]||[]);if(!ids.length){return;}
+const title=el('p',undefined,'muted');title.textContent='В регионе '+region+':';box.append(title);
+const list=el('div',undefined,'mention-directory-list');
+const taken=new Set(chosen.map(v=>mentionId(v)||String(v||'').trim()));
+for(const id of ids){const name=(slackPeople&&slackPeople[id])||id;const chip=button(name,()=>{const r=mentionRegion();if(!Object.hasOwn(mentionEdits,r))mentionEdits[r]=[];if(!mentionEdits[r].some(v=>(mentionId(v)||String(v||'').trim())===id)){mentionEdits[r].push(id);renderMentions();mark();}});chip.className='mention-chip'+(taken.has(id)?' taken':'');chip.disabled=taken.has(id);chip.title=taken.has(id)?'Уже в списке':id;list.append(chip);}
+box.append(list);}
 async function resolveMention(region,index,input,label){const value=input.value.trim();if(!value)return;try{const data=await api('/api/slack/people','POST',{entries:[value]});const person=data.people&&data.people[0];if(!person)return;slackPeople={...slackPeople,...(data.names||{})};if(person.id!==value){mentionEdits[region][index]=person.id;input.value=person.id;}label.textContent=person.label;mark();
 // A person who is not in the shared directory yet: offer to remember them.
 if(!Object.keys(directory).length||!Object.values(directory).flat().some(v=>mentionId(v)===person.id)){
@@ -358,7 +366,7 @@ if(!mentions.length&&!confirm('В «Люди для тегов в Slack» ник
 try{notice('Отправка в Slack…');const result=await api('/slack/send-cases','POST',{region:currentSet.region,operation:currentSet.operation,mention_users:mentions,cases:selected.map(c=>({case_ids:[c.id],title:c.title,text:c.text,comment:c.comment,request_text:c.request_text,licence:caseLicence(c),image_id:imageFor(c)?.id||null}))});notice(`В Slack отправлено кейсов: ${result.sent}.`);}catch(e){notice(e.message+' Автоматического повтора отправки не будет. Проверьте историю перед новой отправкой.',true);}finally{await refreshHistory();}});}
 $('saveWork').onclick=$('saveCurrent').onclick=()=>action(saveWork);$('newTask').onclick=()=>action(()=>newDraft());$('addAccount').onclick=()=>{accounts.push({id:null,name:'Юзер '+(accounts.length+1),account_id:'',login:'',password:'',kind:'main'});renderAccounts();mark();};$('sendSet').onclick=()=>send((cases||[]).map(c=>c.client_key));$('addCase').onclick=()=>addCase();$('statusFilter').onchange=applyFilter;$('search').oninput=()=>listTasks().catch(e=>notice(e.message,true));$('onlyActive').onchange=()=>listTasks().catch(e=>notice(e.message,true));$('toggleStatus').onclick=()=>action(async()=>{if(!task)return;const result=await api(`/api/tasks/${task.id}/status`,'POST',{});task.status=result.status;showTask();await listTasks();notice(result.status==='done'?'Задача помечена как done.':'Задача снова активна.');});for(const id of ['jiraId','taskTitle'])$(id).oninput=mark;
 $('addMention').onclick=()=>{const region=mentionRegion();if(!Object.hasOwn(mentionEdits,region))mentionEdits[region]=[];mentionEdits[region].push('');renderMentions();mark();};
-$('resetMentions').onclick=()=>{const region=mentionRegion();mentionEdits[region]=[];renderMentions();mark();};
+$('resetMentions').onclick=()=>{const region=mentionRegion();mentionEdits[region]=(directory[region]||[]).slice();renderMentions();mark();};
 $('deleteTask').onclick=()=>action(async()=>{if(!confirm('Точно удалить задачу со всеми кейсами без возможности восстановления?'))return;await api(`/api/tasks/${task.id}`,'DELETE');await newDraft(false);});
 
 async function slackStatus(){const status=await api('/api/slack-status');$('slackStatus').textContent=status.connected?'Slack подключён':'Slack не подключён';}

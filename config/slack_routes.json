@@ -13,5 +13,6 @@
   "CA": {"channel_id": "C04RH139B7F", "user_ids": []},
   "BO": {"channel_id": "C084BL1CU0Y", "user_ids": []},
   "AZ": {"channel_id": "C02EESULHKP", "user_ids": []},
-  "KZ": {"channel_id": "C05NPU29BLG", "user_ids": []}
+  "KZ": {"channel_id": "C05NPU29BLG", "user_ids": []},
+  "BD": {"channel_id": "C07DJ6JTL5B", "user_ids": []}
 }

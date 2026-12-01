@@ -58,8 +58,14 @@ BEGIN
 END $$;
 """
 
-POSTGRES_UPGRADES = (UPGRADE_ACCOUNT_IDS,)
+UPGRADE_DROP_PEOPLE_TEAM_ID = """
+-- `slack_people.team_id` was copied from `users.info` but never read: the
+-- directory only needs the member id, its display name and the region.
+-- Databases created before this change still carry the column.
+ALTER TABLE slack_people DROP COLUMN IF EXISTS team_id;
+"""
 
+POSTGRES_UPGRADES = (UPGRADE_ACCOUNT_IDS, UPGRADE_DROP_PEOPLE_TEAM_ID)
 
 CREATE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -236,7 +242,6 @@ CREATE INDEX IF NOT EXISTS oauth_states_expiry ON slack_oauth_states(expires_at)
 CREATE TABLE IF NOT EXISTS slack_people (
     slack_user_id TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
-    team_id TEXT,
     region TEXT NOT NULL DEFAULT '',
     fetched_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT ''
