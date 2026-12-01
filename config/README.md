@@ -5,8 +5,6 @@ This directory holds the environment-specific Slack configuration:
 - `slack_routes.json` — region → channel map. It is committed on purpose so a
   clone works without extra setup. Treat it as internal configuration: it
   contains workspace channel IDs, not secrets.
-- `git_guard.local.json` — per-machine push allowlist for the Git hook. Not in
-  Git; create it locally (see `AGENT_HANDOFF.md`).
 
 ## Mentions (who gets pinged)
 

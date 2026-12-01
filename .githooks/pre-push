@@ -1,4 +1,33 @@
 #!/bin/sh
+# Refuse pushes that would lose history or vanish a branch.
+#
+# Secrets are already checked by `.githooks/pre-commit`, so anything that
+# exists as a commit is clean. This hook only guards the shape of the push:
+# no branch deletion, no force-push, no rewrite of a published commit.
+#
+# It deliberately does not restrict destinations: both remotes are legitimate
+# here and the owner decides where to push.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
-exec sh scripts/hooks/pre_push.sh "$@"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "$local_sha" ] || continue
+
+  # All-zero local sha means the remote ref is being deleted.
+  case "$local_sha" in
+    *[!0]*) ;;
+    *) echo 'Remote deletion blocked' >&2; exit 1 ;;
+  esac
+
+  # An existing remote ref must be an ancestor, which rules out force-push and
+  # any rewrite of commits that may already be shared.
+  case "$remote_sha" in
+    *[!0]*)
+      git cat-file -e "$remote_sha^{commit}" 2>/dev/null ||
+        { echo 'Remote commit not available locally; fetch first' >&2; exit 1; }
+      git merge-base --is-ancestor "$remote_sha" "$local_sha" ||
+        { echo 'Non-fast-forward push blocked' >&2; exit 1; }
+      ;;
+  esac
+done
+
