@@ -167,6 +167,9 @@ export function bindEvents() {
   state.root.querySelectorAll('input,select').forEach((el) => el.addEventListener('input', () => {
     updateUI();
     $('regionInfo').innerHTML = translate($('regionInfo').innerHTML);
+    // The workspace owns the region's people list, so it has to hear about a
+    // parameter change before the task is saved, not only on generation.
+    if (state.workspaceHooks?.onChange) state.workspaceHooks.onChange($('region').value);
     if (state.generated) {
       $('output').textContent = '';
       $('count').textContent = '0';

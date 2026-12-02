@@ -80,6 +80,6 @@ button.ghost{background:transparent;border:1px solid #c3d1e2;color:#3d3d3d;font-
 .case-foldable[hidden]{display:none}
 .case .slack-history:empty{display:none}
 
-.case-long pre{max-height:220px;overflow:auto;margin:6px 0}
+.case-long pre{max-height:220px;overflow:auto;margin:6px 0;resize:vertical;min-height:80px}
 .case-long label textarea{min-height:44px}
 .preserve-white-space{white-space:pre-wrap}

@@ -81,7 +81,18 @@ function readAccountFromText(text){const lines=String(text||'').split('\n');cons
 // Attach the account whose credentials the header already shows.
 function linkAccounts(){const link=(record)=>{if(record.test_account_id)return;const creds=readAccountFromText(record.text);if(!creds.login&&!creds.account_id)return;const hit=accounts.find(a=>a.login===creds.login&&a.account_id===creds.account_id);if(hit)record.test_account_id=hit.id;};for(const c of cases||[])link(c);}
 function importAccounts(){const f=gen.snapshot().fields,result={};for(const kind of ['main','usd']){if(kind==='usd'&&f.license!=='com')continue;const values=kind==='main'?[f.account,f.login,f.password]:[f.usdAccount,f.usdLogin,f.usdPassword];if(!values.some(Boolean))continue;let account=accounts.find(a=>a.account_id===values[0]&&a.login===values[1]&&a.password===values[2]);if(!account){account={id:null,name:values[1]||values[0]||(kind==='main'?'Основной аккаунт':'USD аккаунт'),kind,account_id:values[0]||'',login:values[1]||'',password:values[2]||''};accounts.push(account);}result[kind]=account;}return result;}
-function generated(_,values){const defaults=importAccounts();generationKey=uuid();cases=values.map(c=>{const a=defaults[c.account_kind];const record={...c,client_key:uuid(),status:'Not tested',qa_comment:'',bug_links:[],test_account_id:a?.id||null};applyAccount(record,a);return record;});renderAccounts();renderCases();mark();}
+// A new region, or new parameters, change the region whose people belong in
+// the panel. The directory is reloaded at once; saving the task is not a
+// prerequisite for seeing the right names.
+const mentionRegionNow=()=>String((gen&&gen.snapshot?gen.snapshot().fields.region:'')||'').trim().toUpperCase();
+// The form changes on every keystroke, so asks are coalesced into one call.
+function scheduleMentions(){clearTimeout(mentionTimer);mentionTimer=setTimeout(()=>{loadMentions().catch(()=>{});},250);}
+// A region that already has its people loaded needs no request; anything else
+// (empty, or a different region than the one on screen) does.
+function syncMentions({force=false}={}){const region=mentionRegionNow();if(!force&&region&&directory[region]){renderMentions();return Promise.resolve();}return loadMentions().catch(()=>{});}
+function generated(_,values){const defaults=importAccounts();generationKey=uuid();cases=values.map(c=>{const a=defaults[c.account_kind];const record={...c,client_key:uuid(),status:'Not tested',qa_comment:'',bug_links:[],test_account_id:a?.id||null};applyAccount(record,a);return record;});renderAccounts();renderCases();mark();
+// New cases belong to the region the generator is showing right now.
+syncMentions();}
 function renderAccounts(){ gen.setAccountOptions(accounts);if($('accounts').children.length||accounts.length)renderCasePickers();$('accounts').replaceChildren();for(const account of accounts){const row=el('div',undefined,'account-row');for(const [key,label,type] of [['name','Имя','text'],['account_id','ID аккаунта','text'],['login','Логин','text'],['password','Пароль','text']]){const [l,i]=field(label,account[key],type);i.maxLength=key==='name'?200:4000;i.oninput=()=>{const previous={...account};account[key]=i.value;gen.syncAccount(previous,account);gen.setAccountOptions(accounts);for(const c of cases||[])if(c.test_account_id===account.id)applyAccount(c,account);renderCases();mark();};row.append(l);}row.append(button('Удалить юзера',()=>{if(!confirm('Точно удалить пользователя из общего списка региона? Назначения во всех задачах региона будут сняты, сам текст старых кейсов останется.'))return;deletedAccountIds.push(account.id);accounts=accounts.filter(a=>a.id!==account.id);
 const fields=gen.snapshot().fields;for(const kind of ['main','usd']){const ids=kind==='main'?['account','login','password']:['usdAccount','usdLogin','usdPassword'];if([account.account_id,account.login,account.password].every((v,i)=>fields[ids[i]]===v))gen.syncAccount(account,{account_id:'',login:'',password:''});}for(const c of cases||[])if(c.test_account_id===account.id)c.test_account_id=null;renderAccounts();renderCases();mark();},'danger'));$('accounts').append(row);}if(!accounts.length)$('accounts').append(el('p','Аккаунтов пока нет. Добавьте юзера или заполните данные в генераторе.','muted'));}
 
@@ -89,8 +100,8 @@ const fields=gen.snapshot().fields;for(const kind of ['main','usd']){const ids=k
 // task, not to the generator form, and the iframe clipped them off-screen.
 // `directory` holds the shared per-region list (slack_people); `mentionEdits`
 // is the per-task working copy. Editing one never touches the other.
-let directory={},mentionEdits={},slackPeople={};
-const mentionRegion=()=>currentSet?.region||task?.region||'TR';
+let directory={},mentionEdits={},slackPeople={},mentionTimer=null;
+const mentionRegion=()=>currentSet?.region||mentionRegionNow()||task?.region||'TR';
 const mentionValues=()=>(mentionEdits[mentionRegion()]||[]).map(v=>v.trim()).filter(Boolean);
 function mentionId(value){const m=String(value||'').match(/(?:^|\/team\/|^@|<@)([UW][A-Z0-9]{2,})/);return m?m[1]:null;}
 // A Slack user group (`<!subteam^S…>`) is one tag, not a link: it is stored and
@@ -156,8 +167,7 @@ const label=el('label','Тестовый аккаунт'),select=el('select');se
 const statusLabel=el('label','Статус');statusLabel.hidden=true;
 const [ql,qa]=field('Личный комментарий',record.qa_comment,'textarea');qa.maxLength=20000;
 heading.oninput=()=>{record.title=heading.innerText;mark();};body.oninput=()=>{record.text=body.innerText;mark();};request.oninput=()=>{record.request_text=request.value;mark();};comment.oninput=()=>{record.comment=comment.value;mark();};qa.oninput=()=>{record.qa_comment=qa.value;mark();};
-const picture=el('div',undefined,'case-image');renderCaseImage(picture,record);
-const apk=el('div',undefined,'apk-note');renderApkNote(apk,record);const history=el('div',undefined,'slack-history');renderHistory(record,history);
+const picture=el('div',undefined,'case-image');renderCaseImage(picture,record);const apk=el('div',undefined,'apk-note');renderApkNote(apk,record);const history=el('div',undefined,'slack-history');renderHistory(record,history);
 const foldable=el('div',undefined,'case-foldable');const long=el('div',undefined,'case-long');long.append(body,rl,cl);foldable.append(long,label,ql,picture,apk);
 // A card rebuilt by renderCases() must stay folded if the operator folded it.
 // A card rebuilt by renderCases() must stay folded if the operator folded it;
@@ -413,7 +423,7 @@ function showScreen(which){const web=which==='webview';$('tasksBlock').hidden=we
 $('openWebview').onclick=()=>{showScreen('webview');loadApks().catch(e=>apkProblem(e.message));loadApkPeople().catch(()=>{});};
 $('closeWebview').onclick=()=>showScreen('tasks');
 $('apkUpload').onclick=()=>action(uploadApk);$('requestBuild').onclick=()=>action(requestBuild);
-(async()=>{gen=await generatorReady;await gen.ready;gen.configure({beforeGenerate:()=>!cases?.length||confirm('Заменить текущие кейсы новой генерацией? Изменения будут записаны по кнопке «Сохранить».'),onGenerated:generated,beforeRegionChange:()=>!cases?.length||confirm('Сменить регион и сбросить сгенерированные кейсы?'),onRegionChange:()=>action(async()=>{accounts=await gen.loadAccounts();deletedAccountIds=[];adoptSet(null);renderAccounts();await loadMentions();notice('Загружены пользователи выбранного региона.');})});await newDraft(false);await loadMentions();await slackStatus();startReplyPolling();})().catch(e=>notice(e.message,true));
+(async()=>{gen=await generatorReady;await gen.ready;gen.configure({beforeGenerate:()=>!cases?.length||confirm('Заменить текущие кейсы новой генерацией? Изменения будут записаны по кнопке «Сохранить».'),onGenerated:generated,onChange:()=>scheduleMentions(),beforeRegionChange:()=>!cases?.length||confirm('Сменить регион и сбросить сгенерированные кейсы?'),onRegionChange:()=>action(async()=>{accounts=await gen.loadAccounts();deletedAccountIds=[];adoptSet(null);renderAccounts();await syncMentions({force:true});notice('Загружены пользователи выбранного региона.');})});await newDraft(false);await loadMentions();await slackStatus();startReplyPolling();})().catch(e=>notice(e.message,true));
 // Opening a case clears its "new replies" badge; the replies stay in the list.
 $('cases').addEventListener('click',event=>{
   // The read state belongs to its own button: a click on the card may be an
