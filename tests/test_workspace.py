@@ -329,6 +329,45 @@ class WorkspaceTests(EngineTestCase):
             response=self.client.post('/slack/send-cases',json=payload)
         self.assertEqual(response.status_code,422)
 
+    def test_copy_creates_a_new_task_with_the_copy_suffix(self):
+        task=self.task();saved=self.save(task)
+        response=self.client.post(f'/api/tasks/{task}/copy',json={'title_suffix':' COPY'})
+        self.assertEqual(response.status_code,201,response.text)
+        copy=response.json()['task']
+        self.assertNotEqual(copy['id'],task)
+        self.assertEqual(copy['title'],'Payment test COPY')
+        # The Jira ID is unique per owner, so the copy starts without one.
+        self.assertIsNone(copy['jira_id'])
+        self.assertEqual(copy['region'],'TR')
+        tasks=[item['id'] for item in self.client.get('/api/tasks').json()]
+        self.assertIn(copy['id'],tasks)
+        copied_set=self.client.get(f"/api/tasks/{copy['id']}/sets").json()[0]
+        original_set=self.client.get(f'/api/tasks/{task}/sets').json()[0]
+        self.assertEqual(copied_set['case_count'],original_set['case_count'])
+        # A copy is a fresh record: no case ID is shared with the source.
+        source=self.client.get(f"/api/tasks/{task}/sets/{saved['id']}").json()
+        clone=self.client.get(f"/api/tasks/{copy['id']}/sets/{copied_set['id']}").json()
+        self.assertNotEqual(source['cases'][0]['id'],clone['cases'][0]['id'])
+        self.assertEqual(source['cases'][0]['text'],clone['cases'][0]['text'])
+
+    def test_copy_never_inherits_slack_history(self):
+        task=self.task();saved=self.save(task)
+        case_id=saved['cases'][0]['id']
+        with storage.connection() as db:
+            send_id=db.execute(
+                "INSERT INTO slack_sends(owner_user_id,channel,ts,sent_at) VALUES(?,?,?,?)",
+                (storage.LOCAL_USER_ID,'C1','1.0','now')).lastrowid
+            db.execute('INSERT INTO slack_send_cases(send_id,case_id) VALUES(?,?)',(send_id,case_id))
+        response=self.client.post(f'/api/tasks/{task}/copy',json={})
+        self.assertEqual(response.status_code,201,response.text)
+        copy_id=response.json()['task']['id']
+        with storage.connection() as db:
+            sends=db.execute(
+                'SELECT count(*) AS c FROM slack_send_cases WHERE case_id IN '
+                '(SELECT id FROM test_cases WHERE set_id IN (SELECT id FROM case_sets WHERE task_id=?))',
+                (copy_id,)).fetchone()['c']
+        self.assertEqual(sends,0)
+
 
 if __name__=='__main__':
     unittest.main()

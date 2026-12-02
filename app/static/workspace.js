@@ -39,31 +39,17 @@ $('tasks').append(b);}}function adoptSet(value){currentSet=value;setImage=value?
 // loaded at startup: reload it so the panel offers this region's people.
 loadMentions().catch(()=>{});}
 async function listSets(){return task?await api(`/api/tasks/${task.id}/sets`):[];}
-// The whole ticket as text, ready to paste into Jira or a chat: the title gets
-// a COPY mark and every case keeps its steps, Slack text and instructions.
-function taskCopyText(){const lines=[];
-const title=[$('jiraId').value.trim(),$('taskTitle').value.trim()].filter(Boolean).join(' ')||'Без названия';
-lines.push(title+' COPY','');
-for(const [index,record] of (cases||[]).entries()){
-lines.push(`===== Кейс ${index+1}: ${record.title||'Без названия'} =====`,'');
-lines.push(String(record.text||'').trimEnd(),'');
-if(record.request_text&&record.request_text.trim())lines.push('Обращение в Slack:',record.request_text.trim(),'');
-if(record.comment&&record.comment.trim())lines.push('Дополнительные инструкции для Slack:',record.comment.trim(),'');
-if(record.qa_comment&&record.qa_comment.trim())lines.push('Личный комментарий:',record.qa_comment.trim(),'');
-const account=accounts.find(a=>a.id===record.test_account_id);
-if(account)lines.push('Тестовый аккаунт: '+(account.name||account.login||account.account_id),'');
-lines.push('Статус: '+(record.status||'Not tested'),'');
-}
-if(cases&&cases.length){const mentions=mentionValues();if(mentions.length)lines.push('Теги в Slack: '+mentions.map(name=>mentionLabel(name)).join(', '),'');
-lines.push('Статусы: '+statuses.map(s=>`${s}: ${cases.filter(c=>c.status===s).length}`).join(' · '));}
-return lines.join('\n').replace(/\n{4,}/g,'\n\n\n').trimEnd()+'\n';}
-async function copyTask(){const text=taskCopyText();
-try{await navigator.clipboard.writeText(text);}catch(e){
-// Without the async clipboard (insecure origin, old browser) the text still
-// has to reach the user: a textarea copy is the classic fallback.
-const area=el('textarea');area.value=text;area.setAttribute('readonly','');area.style.position='fixed';area.style.top='-1000px';document.body.append(area);area.select();const ok=document.execCommand('copy');area.remove();
-if(!ok){notice('Не удалось скопировать тикет: '+((e&&e.message)||e),true);return;}}
-notice(`Тикет скопирован в буфер обмена: ${(cases||[]).length} кейсов.`);}
+// A duplicate is a new ticket, not a clipboard entry: the server copies the
+// settings, the set and every case, and the title gets a COPY mark. Slack
+// history is not inherited, so the copy never points at another task's threads.
+async function copyTask(){
+if(!task){notice('Сначала сохраните задачу: копия создаётся только для сохранённого тикета.',true);return;}
+// Unsaved edits belong to the copy as well, so they are written first.
+if(dirty())await saveWork();
+const result=await api(`/api/tasks/${task.id}/copy`,'POST',{title_suffix:' COPY'});
+await listTasks();
+await selectTask(result.task.id);
+notice(`Создана копия тикета: «${result.task.title||'Без названия'}».`);}
 function showTask(){ $('jiraId').value=task?.jira_id||'';$('taskTitle').value=task?.title||'';$('deleteTask').hidden=!task;const toggle=$('toggleStatus');toggle.hidden=!task;const done=task?.status==='done';toggle.textContent='Статус: '+(task?.status||'active');toggle.classList.toggle('done',!!done);toggle.setAttribute('aria-pressed',String(!!done));toggle.title=done?'Вернуть в активные':'Пометить как done';$('dates').textContent=task?`Изменена ${date(task.updated_at)}`:'Черновик · ещё не сохранён';gen.lockRegion(!!task?.region);}
 async function selectTask(id){stash();const key='task:'+id;const saved=unstash(key);
 task=await api(`/api/tasks/${id}`);draftKey=task.client_key||uuid();
@@ -412,7 +398,7 @@ if(Date.now()-lastSlackSend<15000&&!confirm('Предыдущая отправк
 // is notified, so ask before a case lands in the channel with no tag at all.
 if(!mentions.length&&!confirm('В «Люди для тегов в Slack» никого нет.\n\nОтправить в Slack без тегов? Кейс попадёт в канал, но никто не получит уведомление.')){notice('Отправка отменена: добавьте людей для тегов и отправьте снова.');return;}
 try{notice('Отправка в Slack…');const result=await api('/slack/send-cases','POST',{region:currentSet.region,operation:currentSet.operation,mention_users:mentions,cases:selected.map(c=>({case_ids:[c.id],title:c.title,text:c.text,comment:c.comment,request_text:c.request_text,licence:caseLicence(c),image_id:imageFor(c)?.id||null}))});lastSlackSend=Date.now();notice(`В Slack отправлено кейсов: ${result.sent}.`);}catch(e){notice(e.message+' Автоматического повтора отправки не будет. Проверьте историю перед новой отправкой.',true);}finally{await refreshHistory();}});}
-$('saveWork').onclick=$('saveCurrent').onclick=()=>action(saveWork);$('copyTask').onclick=()=>copyTask().catch(e=>notice(e.message,true));$('newTask').onclick=()=>action(()=>newDraft());$('addAccount').onclick=()=>{accounts.push({id:null,name:'Юзер '+(accounts.length+1),account_id:'',login:'',password:'',kind:'main'});renderAccounts();mark();};$('sendSet').onclick=()=>send((cases||[]).map(c=>c.client_key));$('addCase').onclick=()=>addCase();$('statusFilter').onchange=applyFilter;$('search').oninput=()=>listTasks().catch(e=>notice(e.message,true));$('onlyActive').onchange=()=>listTasks().catch(e=>notice(e.message,true));$('toggleStatus').onclick=()=>action(async()=>{if(!task)return;const result=await api(`/api/tasks/${task.id}/status`,'POST',{});task.status=result.status;showTask();await listTasks();notice(result.status==='done'?'Задача помечена как done.':'Задача снова активна.');});for(const id of ['jiraId','taskTitle'])$(id).oninput=mark;
+$('saveWork').onclick=$('saveCurrent').onclick=()=>action(saveWork);$('copyTask').onclick=()=>action(copyTask);$('newTask').onclick=()=>action(()=>newDraft());$('addAccount').onclick=()=>{accounts.push({id:null,name:'Юзер '+(accounts.length+1),account_id:'',login:'',password:'',kind:'main'});renderAccounts();mark();};$('sendSet').onclick=()=>send((cases||[]).map(c=>c.client_key));$('addCase').onclick=()=>addCase();$('statusFilter').onchange=applyFilter;$('search').oninput=()=>listTasks().catch(e=>notice(e.message,true));$('onlyActive').onchange=()=>listTasks().catch(e=>notice(e.message,true));$('toggleStatus').onclick=()=>action(async()=>{if(!task)return;const result=await api(`/api/tasks/${task.id}/status`,'POST',{});task.status=result.status;showTask();await listTasks();notice(result.status==='done'?'Задача помечена как done.':'Задача снова активна.');});for(const id of ['jiraId','taskTitle'])$(id).oninput=mark;
 $('addMention').onclick=()=>{const region=mentionRegion();if(!Object.hasOwn(mentionEdits,region))mentionEdits[region]=[];mentionEdits[region].push('');renderMentions();mark();};
 $('resetMentions').onclick=()=>action(async()=>{await loadMentions();const region=mentionRegion();mentionEdits[region]=(directory[region]||[]).slice();renderMentions();mark();});
 $('deleteTask').onclick=()=>action(async()=>{if(!confirm('Точно удалить задачу со всеми кейсами без возможности восстановления?'))return;await api(`/api/tasks/${task.id}`,'DELETE');await newDraft(false);});

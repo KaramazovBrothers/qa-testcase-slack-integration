@@ -1,5 +1,6 @@
 """One transactional Save operation for draft or existing QA work."""
 import json
+import uuid
 import psycopg
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import Field, field_validator, model_validator
@@ -199,3 +200,48 @@ def save_workspace(payload: WorkspaceSave, response: Response, user_id: CurrentU
             return {'task':result,'set':get_set(db,task_id,set_id,user_id) if set_id else None}
     except psycopg.errors.UniqueViolation as exc:
         raise HTTPException(409,'Conflicting Jira ID or record reference') from exc
+
+
+class TaskCopy(Model):
+    """Name suffix and optional new Jira ID for the duplicated task."""
+    title_suffix: str = Field(default=' COPY', max_length=40)
+    jira_id: str | None = Field(default=None, max_length=80)
+
+
+@router.post('/{task_id}/copy', status_code=201)
+def copy_task(task_id: int, payload: TaskCopy, user_id: CurrentUserId = storage.LOCAL_USER_ID):
+    """Duplicate a task with its set and cases, never its Slack history.
+
+    The copy is a fresh record: new client keys, new case rows, no deliveries or
+    replies inherited. The Jira ID is left empty unless the caller supplies one,
+    because two tasks may not share it (`tasks_owner_jira_ci`).
+    """
+    with storage.connection() as db:
+        db.execute('BEGIN IMMEDIATE')
+        source = require_task(db, task_id, user_id)
+        stamp = now()
+        title = (source['title'] or '') + payload.title_suffix
+        new_jira = (payload.jira_id or '').strip() or None
+        new_id = db.execute(
+            'INSERT INTO tasks(owner_user_id,jira_id,title,settings,region,created_at,updated_at,client_key) '
+            'VALUES(?,?,?,?,?,?,?,?)',
+            (user_id, new_jira, title[:300], source['settings'], source['region'], stamp, stamp, str(uuid.uuid4())),
+        ).lastrowid
+        for case_set in db.execute('SELECT * FROM case_sets WHERE task_id=? ORDER BY id', (task_id,)).fetchall():
+            set_id = db.execute(
+                'INSERT INTO case_sets(task_id,name,created_at,settings,region,operation,mention_users,generation_key) '
+                'VALUES(?,?,?,?,?,?,?,?)',
+                (new_id, case_set['name'], stamp, case_set['settings'], case_set['region'],
+                 case_set['operation'], case_set['mention_users'], case_set['generation_key']),
+            ).lastrowid
+            for case in db.execute('SELECT * FROM test_cases WHERE set_id=? ORDER BY position', (case_set['id'],)).fetchall():
+                db.execute(
+                    'INSERT INTO test_cases(position,title,text,comment,request_text,status,qa_comment,bug_links,'
+                    'updated_at,test_account_id,client_key,set_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (case['position'], case['title'], case['text'], case['comment'], case['request_text'],
+                     case['status'], case['qa_comment'], case['bug_links'], stamp, case['test_account_id'],
+                     str(uuid.uuid4()), set_id),
+                )
+        result = storage.decode(require_task(db, new_id, user_id), 'settings')
+        result['test_accounts'] = read_accounts(db, user_id, source['region'] or 'TR')
+        return {'task': result}
