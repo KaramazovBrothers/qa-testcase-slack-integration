@@ -5,10 +5,16 @@
 # exists as a commit is clean. This hook only guards the shape of the push:
 # no branch deletion, no force-push, no rewrite of a published commit.
 #
+# A history rewrite is occasionally deliberate (changing the author identity of
+# an already published branch). `QAHELPER_ALLOW_REWRITE=1 git push ...` performs
+# it once; the owner passing the variable is the authorisation, and it must never
+# be set permanently.
+#
 # It deliberately does not restrict destinations: both remotes are legitimate
 # here and the owner decides where to push.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
+allow_rewrite=${QAHELPER_ALLOW_REWRITE:-0}
 
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -n "$local_sha" ] || continue
@@ -25,8 +31,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     *[!0]*)
       git cat-file -e "$remote_sha^{commit}" 2>/dev/null ||
         { echo 'Remote commit not available locally; fetch first' >&2; exit 1; }
-      git merge-base --is-ancestor "$remote_sha" "$local_sha" ||
-        { echo 'Non-fast-forward push blocked' >&2; exit 1; }
+      if [ "$allow_rewrite" != 1 ]; then
+        git merge-base --is-ancestor "$remote_sha" "$local_sha" ||
+          { echo 'Non-fast-forward push blocked' >&2; exit 1; }
+      fi
       ;;
   esac
 done
