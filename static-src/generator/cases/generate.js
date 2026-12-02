@@ -25,7 +25,7 @@ export function header(platform, amount, currency, { usd = false, operation = 'd
 }
 
 /** Opening/login/payment steps that every deposit case starts with. */
-export function baseSteps(platform, usd = false, checkCashierReturn = false) {
+export function baseSteps(platform, usd = false) {
   const site = val('site', defaultSite());
   const steps = [];
   if (platform === PLATFORM_NATIVE) {
@@ -47,13 +47,8 @@ export function baseSteps(platform, usd = false, checkCashierReturn = false) {
   steps.push($('integration').value === 'HPP'
     ? 'Дождаться открытия платёжной страницы провайдера.'
     : 'Дождаться платёжных данных в нашей кассе.');
-  if (checkCashierReturn) {
-    steps.push(
-      'Нажать кнопку «Вернуться в кассу».',
-      'Убедиться, что касса открыта на исходной платформе, пользователю отображается pending popup и пользователь остался авторизован.',
-      'Повторить необходимые действия для возврата на страницу провайдера.',
-    );
-  }
+  // The cashier-return precheck is not added here: it belongs to one case only
+  // and is spliced in after the matrix is built (see generateWalletCases).
   return steps;
 }
 

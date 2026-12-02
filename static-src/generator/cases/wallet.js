@@ -11,7 +11,8 @@ import { paymentTitleFeatures } from '../translations/translations.js';
  * requirement change):
  *  - wallet flows only exist for Apple Pay / Google Pay;
  *  - two saved-payment scenarios (after timer, after cancel) are both kept;
- *  - the cashier-return precheck runs once per platform, in its first case;
+ *  - the cashier-return precheck runs once, in the first case of the matrix;
+ *    checking the same button on every platform repeats one behaviour;
  *  - platform coverage counters reset on every generation;
  *  - a receipt adds valid/invalid/no-receipt variants without dropping cases.
  */
@@ -25,7 +26,6 @@ export function generateWalletCases(wallet) {
   const receipt = checked('receipt');
   const cases = [];
   const used = new Set();
-  const cashierReturnPlatforms = new Set();
   const browsers = platformList(region);
   const amount = val('amount', 'AMOUNT');
   const scanners = $('qrScanner').value === 'both' ? ['camera', 'app'] : [$('qrScanner').value];
@@ -89,14 +89,11 @@ export function generateWalletCases(wallet) {
     if (kind === 'over') paid = val(usd ? 'usdOverPaid' : 'overPaid', usd ? 'USD_OVERPAY_ACTUAL_AMOUNT' : 'OVERPAY_ACTUAL_AMOUNT');
     if (kind === 'under') paid = val(usd ? 'usdUnderPaid' : 'underPaid', usd ? 'USD_UNDERPAY_ACTUAL_AMOUNT' : 'UNDERPAY_ACTUAL_AMOUNT');
 
-    const checkCashierReturn = cases.length > 0
-      && $('integration').value === 'HPP'
-      && checked('returnToCashier')
-      && !cashierReturnPlatforms.has(platform);
-
-    const steps = baseSteps(platform, usd, checkCashierReturn);
+    const steps = baseSteps(platform, usd);
+    // Where the provider page has just opened: the cashier-return precheck
+    // belongs there, before any payment step.
+    const providerIndex = steps.length;
     let pre = wallet ? 'На тестовом устройстве настроен ' + wallet + ' и добавлена карта ' + card + '.' : '';
-    if (checkCashierReturn) cashierReturnPlatforms.add(platform);
 
     const returnsFromWallet = !isDesktop(platform)
       && ((qr && $('qrMobile').value === 'button') || checked('oneClick'))
@@ -175,7 +172,7 @@ export function generateWalletCases(wallet) {
 
     cases.push({
       title: (wallet ? wallet + ' / ' + card + ' - ' : '') + platform + ' - ' + (usd ? 'USD + ' : '') + titles[kind] + (paymentFeature ? ' + ' + paymentFeature : ''),
-      platform, sum, currency, usd, steps, pre, receiptIndex, kind, card,
+      platform, sum, currency, usd, steps, pre, receiptIndex, providerIndex, kind, card,
     });
     used.add(platform);
   }
@@ -220,8 +217,13 @@ export function generateWalletCases(wallet) {
     }
   }
 
-  if ($('integration').value === 'HPP' && checked('returnToCashier') && !cashierReturnPlatforms.has(browsers[0])) {
-    add(browsers[0], 'regular');
+  // One case checks the button: repeating it on every platform tests the same
+  // behaviour several times and used to add a duplicate case of its own.
+  if ($('integration').value === 'HPP' && checked('returnToCashier') && cases.length) {
+    cases[0].steps.splice(cases[0].providerIndex, 0,
+      'Нажать кнопку «Вернуться в кассу».',
+      'Убедиться, что касса открыта на исходной платформе, пользователю отображается pending popup и пользователь остался авторизован.',
+      'Повторить необходимые действия для возврата на страницу провайдера.');
   }
 
   if (qr) {

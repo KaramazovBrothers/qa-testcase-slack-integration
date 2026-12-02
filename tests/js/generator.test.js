@@ -119,19 +119,24 @@ test('timer and cancel scenarios both stay in the matrix', () => {
   assert.ok(titles.includes('оплата, затем отмена'));
 });
 
-test('cashier return precheck appears once per platform, not once overall', () => {
+test('cashier return precheck appears once, in the first case, and adds no case', () => {
+  prepare();
+  const withoutOption = generateCases();
   prepare();
   set('returnToCashier', true);
   const list = generateCases();
-  // Legacy rule: the precheck is added to the first case of *each* platform;
-  // `cashierReturnPlatforms` only prevents a second precheck on the same one.
+  // Checking the same button on every platform repeats one behaviour, and the
+  // old fallback appended a duplicate case of the first platform.
+  assert.equal(list.length, withoutOption.length, 'no extra case for the precheck');
   const prechecks = list.filter((item) => item.text.includes('Нажать кнопку «Вернуться в кассу».'));
-  const platforms = list.map((item) => /Platform: (.+)/.exec(item.text)[1]);
-  assert.equal(prechecks.length, new Set(platforms).size,
-    'one precheck per distinct platform');
-  for (const item of prechecks) {
-    assert.match(item.text, /Повторить необходимые действия для возврата на страницу провайдера\./);
-  }
+  assert.equal(prechecks.length, 1, 'one precheck in the whole matrix');
+  assert.equal(prechecks[0], list[0], 'the precheck belongs to the first case');
+  assert.match(list[0].text, /Повторить необходимые действия для возврата на страницу провайдера\./);
+  // It must come before the payment, right after the provider page opens.
+  const steps = list[0].text.split('\n').filter((line) => line.startsWith('Шаг '));
+  const provider = steps.findIndex((line) => line.includes('Дождаться открытия платёжной страницы провайдера.'));
+  const precheck = steps.findIndex((line) => line.includes('Нажать кнопку «Вернуться в кассу».'));
+  assert.equal(precheck, provider + 1, 'the precheck follows the provider page');
 });
 
 test('cashier return precheck is skipped when the option is off or H2H', () => {
