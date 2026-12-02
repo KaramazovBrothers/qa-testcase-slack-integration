@@ -1015,7 +1015,7 @@ function setAccountOptions(accounts) {
     }
     const match = accounts.find((account) => [account.account_id, account.login, account.password]
       .every((value, i) => value === $(ids[i]).value));
-    select.value = match?.id || '';
+    select.value = match ? String(match.id) : '';
   }
 }
 
@@ -1036,18 +1036,22 @@ function bindAccountPickers() {
     const ids = fieldsFor(select.dataset.accountKind);
 
     select.addEventListener('change', () => {
-      const account = state.accountOptions.find((item) => item.id === select.value);
+      const account = state.accountOptions.find((item) => String(item.id) === String(select.value));
       const values = account ? [account.account_id, account.login, account.password] : ['', '', ''];
       ids.forEach((id, i) => { $(id).value = values[i]; });
+      // Firing `input` re-runs the credential listeners, which walk the source
+      // fields *while* they are being filled; on the second field they saw a
+      // half-written account and reset the select to "new user". The picker
+      // already knows what was chosen, so it keeps its own value.
       $(ids[0]).dispatchEvent(new Event('input', { bubbles: true }));
-      select.value = account?.id || '';
+      if (account) select.value = String(account.id);
     });
 
     for (const id of ids) {
       $(id).addEventListener('input', () => {
         const account = state.accountOptions.find((item) => [item.account_id, item.login, item.password]
           .every((value, i) => value === $(ids[i]).value));
-        select.value = account?.id || '';
+        select.value = account ? String(account.id) : '';
       });
     }
   }
