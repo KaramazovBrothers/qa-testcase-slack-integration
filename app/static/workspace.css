@@ -4,9 +4,15 @@
 
 .quick-generator{display:flex;align-items:center;justify-content:space-between;gap:20px}.quick-generator h2{margin-bottom:6px}.quick-generator p{margin:6px 0}.generator-link{display:inline-block;flex-shrink:0;background:#2363c4;color:white;text-decoration:none;border-radius:7px;padding:12px 18px;font-weight:600}@media(max-width:900px){.quick-generator{align-items:flex-start;flex-direction:column}}
 .account-row{display:grid;grid-template-columns:repeat(4,minmax(100px,1fr)) auto;gap:12px;align-items:end;border-bottom:1px solid #dbe3ed;padding:12px 0}
+/* The bottom padding is measurable and pushes the button up when it is aligned
+   to the row end; without it the last grid line is the input's bottom edge. */
+.account-row{padding-bottom:0}
 .account-row label{margin:0}/* The delete button centres on the inputs, whose own height is 35.5px; the
    11px was compensating for the label's text line and is now unnecessary. */
-.account-row button{margin-bottom:2px;align-self:end;white-space:nowrap}.case [contenteditable="plaintext-only"]{outline:2px solid #91b9ee;border-radius:4px;min-height:40px}.case textarea[readonly]{background:#f5f7fb;color:#52647b}#saveWork{min-width:140px}@media(max-width:1100px){.account-row{grid-template-columns:1fr 1fr}.account-row button{justify-self:start}}
+/* The grid aligns items to the bottom of the row, and the label box ends with
+   its input, so the delete button needs the label's caption offset (~12px) to
+   sit level with the Login and Password fields. */
+.account-row button{margin-bottom:0;align-self:end;white-space:nowrap}.case [contenteditable="plaintext-only"]{outline:2px solid #91b9ee;border-radius:4px;min-height:40px}.case textarea[readonly]{background:#f5f7fb;color:#52647b}#saveWork{min-width:140px}@media(max-width:1100px){.account-row{grid-template-columns:1fr 1fr}.account-row button{justify-self:start}}
 
 /* A task whose case got a reply: visible in the sidebar without opening it. */
 .task[data-replies="new"]{background:#fff4e1;border-color:#e8912d}
