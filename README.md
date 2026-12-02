@@ -124,7 +124,8 @@ only on `127.0.0.1:8000` — a reverse proxy is expected in front of it.
 sh scripts/check.sh
 ```
 
-The script repeats what CI runs:
+The script is the single definition of "green": there is no hosted CI, so run
+it before every commit. It performs:
 
 1. validation of the frontend module graph;
 2. the committed bundle matches its sources;

@@ -1,8 +1,7 @@
 #!/bin/sh
-# Run every check that CI runs, locally.
+# Run every check of the project, locally.
 #
-# CI (.github/workflows/ci.yml) invokes the same steps; keeping them in one
-# script means a green local run really means a green pipeline.
+# There is no hosted CI: this script is the single definition of "green".
 set -eu
 
 cd "$(dirname "$0")/.."
