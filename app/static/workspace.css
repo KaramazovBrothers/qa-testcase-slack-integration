@@ -89,10 +89,13 @@ button.ghost{background:transparent;border:1px solid #c3d1e2;color:#3d3d3d;font-
 /* A section header aligns on the button's centre: the heading's own 10px bottom
    margin otherwise pushes the button 7px below its visible middle. */
 /* A summary that also carries a control: the action button must not toggle the
-   panel, so it sits at the right end and stops the click from bubbling. */
-details > summary{display:flex;align-items:center;gap:12px;list-style-position:inside}
-details > summary .summary-title{flex:1}
-details > summary button{cursor:pointer}
+   panel, so it floats right and stops the click from bubbling.
+   `display:flex` here turned the disclosure marker into a block and hid the
+   triangle, so the summary stays a normal flow element and the title is the
+   only flexible part. */
+details > summary{position:relative;padding-right:150px}
+details > summary .summary-title{margin-right:8px}
+details > summary button{position:absolute;right:0;top:50%;transform:translateY(-50%)}
 
 .section-head h2{display:flex;align-items:center;min-height:38px;margin:0}
 
