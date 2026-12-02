@@ -3,10 +3,7 @@
 .slack-history{margin:14px 0;padding:12px 14px;background:#edf3fa;border-radius:7px;font-size:13px}.slack-history ul{padding-left:20px;margin:6px 0}.slack-history li{margin:8px 0;overflow-wrap:anywhere}.slack-history a{color:#1856a5;font-weight:650}.slack-history small{display:block;margin-top:4px}.slack-history button{padding:5px 9px}
 
 .quick-generator{display:flex;align-items:center;justify-content:space-between;gap:20px}.quick-generator h2{margin-bottom:6px}.quick-generator p{margin:6px 0}.generator-link{display:inline-block;flex-shrink:0;background:#2363c4;color:white;text-decoration:none;border-radius:7px;padding:12px 18px;font-weight:600}@media(max-width:900px){.quick-generator{align-items:flex-start;flex-direction:column}}
-.account-row{display:grid;grid-template-columns:repeat(4,minmax(100px,1fr)) auto;gap:12px;align-items:end;border-bottom:1px solid #dbe3ed;padding:12px 0}
-/* The bottom padding is measurable and pushes the button up when it is aligned
-   to the row end; without it the last grid line is the input's bottom edge. */
-.account-row{padding-bottom:0}
+.account-row{display:grid;grid-template-columns:repeat(4,minmax(100px,1fr)) auto;gap:12px;align-items:end;padding:12px 0}
 .account-row label{margin:0}/* The delete button centres on the inputs, whose own height is 35.5px; the
    11px was compensating for the label's text line and is now unnecessary. */
 /* The grid aligns items to the bottom of the row, and the label box ends with
