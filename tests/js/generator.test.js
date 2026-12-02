@@ -205,6 +205,91 @@ test('over/underpayment cases keep the actual amount requirement', () => {
   assert.ok(list.some((item) => item.text.includes('Фактическая сумма должна быть меньше суммы заявки.')));
 });
 
+test('underpayment is checked twice: -1% and -15% of the requested sum', () => {
+  prepare();
+  set('amountChange', 'yes');
+  set('amount', '1000');
+  set('underRequest', '1000');
+  // The first case keeps the editable field, so pin it to the same 990 the
+  // -1% rule would produce and assert the second case computes 850.
+  set('underPaid', '990');
+  const unders = generateCases().filter((item) => item.title.includes('недоплата'));
+  assert.equal(unders.length, 2, 'two underpayment cases');
+  const paid = (item) => Number(/оплату на сумму (\d+)/.exec(item.text)[1]);
+  assert.deepEqual(unders.map(paid), [990, 850]);
+  // The second one names the percentage, or the two cases look identical.
+  assert.ok(unders[1].title.includes('-15%'));
+  assert.ok(!unders[0].title.includes('-15%'));
+});
+
+test('underpayment amounts stay integers and never reach zero', () => {
+  prepare();
+  set('amountChange', 'yes');
+  set('amount', '10');
+  set('underRequest', '10');
+  set('underPaid', '9');
+  const unders = generateCases().filter((item) => item.title.includes('недоплата'));
+  const paid = unders.map((item) => Number(/оплату на сумму (\d+)/.exec(item.text)[1]));
+  // 10 - 15% = 8.5 -> 8: a round-up would remove the underpayment.
+  assert.deepEqual(paid, [9, 8]);
+  assert.ok(paid.every((value) => Number.isInteger(value) && value > 0));
+});
+
+test('the editable underpayment field wins for the first case', () => {
+  prepare();
+  set('amountChange', 'yes');
+  set('amount', '1000');
+  set('underRequest', '1000');
+  set('underPaid', '975');
+  const unders = generateCases().filter((item) => item.title.includes('недоплата'));
+  const paid = unders.map((item) => Number(/оплату на сумму (\d+)/.exec(item.text)[1]));
+  assert.equal(paid[0], 975, 'the typed amount is used as is');
+  assert.equal(paid[1], 850, 'the computed -15% ignores the typed amount');
+});
+
+test('wallet cards get a case where the sum is above the card balance', () => {
+  for (const wallet of ['apple', 'google']) {
+    const list = cases({ wallet });
+    const above = list.filter((item) => item.title.includes('сумма больше баланса карты'));
+    assert.equal(above.length, 1, `${wallet}: exactly one balance case`);
+    // The balance is a device fact: the precondition names it, the request asks
+    // for more than it, and the tester never has to change the sum.
+    assert.match(above[0].text, /остаток \d+ TRY/);
+    assert.match(above[0].text, /больше остатка на балансе тестовой карты/);
+    assert.match(above[0].text, /отклоняет операцию из-за недостатка средств/);
+    assert.match(above[0].text, /Не пополнять карту/);
+    // It must not turn into a payment of the requested sum: a declined payment
+    // produces no receipt, so the case asks for the refusal instead.
+    assert.ok(!/оплату на сумму \d+ TRY\./.test(above[0].text), `${wallet}: no payment step`);
+    assert.ok(above[0].text.includes('Не пополнять карту'), `${wallet}: no receipt request`);
+    // Every platform keeps its ordinary case: the balance case takes a free
+    // platform or becomes an extra case, never a replacement.
+    const ordinary = new Set(list
+      .filter((item) => !item.title.includes('баланса карты'))
+      .map((item) => /Platform: (.+)/.exec(item.text)[1]));
+    for (const platform of ordinary) {
+      assert.ok(list.some((item) => !item.title.includes('баланса карты')
+        && item.text.includes('Platform: ' + platform)), `${wallet}: ${platform} keeps its flow`);
+    }
+  }
+});
+
+test('the app shell gets the underpayment and WebView the overpayment', () => {
+  for (const values of [{}, { license: 'com' }, { wallet: 'apple' }, { region: 'KG' }]) {
+    prepare(values);
+    set('amountChange', 'yes');
+    const list = generateCases();
+    const platforms = list.map((item) => /Platform: (.+)/.exec(item.text)[1]);
+    // Every platform keeps its regular case; the second underpayment goes to a
+    // platform without one, or becomes an extra case when none is free.
+    assert.ok(list.some((item) => /успешный депозит/.test(item.title)),
+      `${JSON.stringify(values)}: the ordinary flow must stay`);
+    const unders = list.filter((item) => item.title.includes('недоплата'));
+    assert.equal(unders.length, 2, `${JSON.stringify(values)}: two underpayments`);
+    assert.ok(new Set(platforms).size >= 2, 'coverage is not lost');
+  }
+});
+
 test('the app shell gets the underpayment and WebView the overpayment', () => {
   const titlesFor = (license) => {
     prepare({ license });

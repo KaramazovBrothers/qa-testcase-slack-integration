@@ -30,17 +30,20 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def file_event(event: dict) -> None:
+def file_event(event: dict, db=None) -> None:
     """Keep a published event so a stream on another worker can replay it."""
     event_id = event.get("event_id")
     if not event_id:
         return
-    with storage.connection() as db:
-        db.execute(
-            """INSERT OR IGNORE INTO slack_stream_events(event_id,payload,created_at)
-               VALUES(?,?,?)""",
-            (str(event_id), json.dumps(event, ensure_ascii=False), _now()),
-        )
+    if db is None:
+        with storage.connection() as conn:
+            file_event(event, db=conn)
+        return
+    db.execute(
+        """INSERT INTO slack_stream_events(event_id,payload,created_at,owner_user_id)
+           VALUES(?,?,?,(SELECT owner_user_id FROM slack_sends WHERE id=?)) ON CONFLICT(event_id) DO NOTHING""",
+        (str(event_id), json.dumps(event, ensure_ascii=False), _now(), event.get("send_id")),
+    )
 
 
 def replay(since_iso: str | None) -> list[dict]:
@@ -159,3 +162,39 @@ async def stream(queue: asyncio.Queue, heartbeat: float = 20.0,
 
 def subscriber_count() -> int:
     return len(_subscribers)
+
+
+def user_events(user_id: int, after: int = 0) -> list[dict]:
+    """Only events for sends owned by this authenticated user, across workers."""
+    with storage.connection() as db:
+        rows = db.execute(
+            """SELECT e.id,e.payload FROM slack_stream_events e
+               JOIN slack_sends s ON s.id::text=(e.payload::jsonb->>'send_id')
+               WHERE e.owner_user_id=? AND s.owner_user_id=e.owner_user_id AND e.id>? ORDER BY e.id LIMIT 200""",
+            (user_id, after),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def user_cursor(user_id: int) -> int:
+    with storage.connection() as db:
+        return db.execute(
+            'SELECT coalesce(max(id),0) AS id FROM slack_stream_events WHERE owner_user_id=?',
+            (user_id,),
+        ).fetchone()['id']
+
+
+async def user_stream(user_id: int) -> AsyncIterator[str]:
+    # Browser always reconciles persistent state on connect, even after pruning.
+    # These are invalidations, not message bodies; client state is fetched via
+    # owner-checked APIs. No process-local queue is needed for correctness.
+    cursor = await asyncio.to_thread(user_cursor, user_id)
+    yield 'retry: 3000\n\ndata: {"type":"sync"}\n\n'
+    while True:
+        batch = await asyncio.to_thread(user_events, user_id, cursor)
+        if batch:
+            cursor = batch[-1]['id']
+            yield 'data: {"type":"sync"}\n\n'
+        else:
+            yield ': keep-alive\n\n'
+        await asyncio.sleep(1)

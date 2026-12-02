@@ -22,7 +22,7 @@ const date=value=>new Date(value).toLocaleString('ru-RU');
 // A 500 from Starlette is plain text, not JSON: parse defensively so the user
 // sees the HTTP status instead of "Unexpected token 'I', Internal S...".
 async function api(path,method='GET',body){const r=await fetch(path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});if(r.status===204)return null;const raw=await r.text();let data=null;try{data=raw?JSON.parse(raw):null;}catch{data=null;}if(!r.ok){const detail=data&&data.detail;const error=Error(typeof detail==='string'?detail:(detail?JSON.stringify(detail):`Ошибка ${r.status} ${r.statusText}`.trim()));if(data&&data.reconnect)error.reconnect=true;throw error;}return data;}
-const setPath=()=>`/api/tasks/${task.id}/sets/${currentSet.id}`;
+const setPath=()=>`/api/tasks/${currentSet?.task_id??task?.id}/sets/${currentSet.id}`;
 function payload(){const mentions=mentionValues();return {task_id:task?.id,client_key:draftKey,jira_id:$('jiraId').value,title:$('taskTitle').value,settings:{...gen.snapshot(),mention_edits:{[mentionRegion()]:mentions}},deleted_account_ids:deletedAccountIds,set_id:currentSet?.id,generation_key:generationKey,test_accounts:accounts.map(({id,name,account_id,login,password,kind})=>({id,name,account_id,login,password,kind})),cases:cases?.map(({id,client_key,title,text,comment,request_text,status,qa_comment,bug_links,test_account_id})=>({id,client_key,title,text,comment,request_text,status,qa_comment,bug_links,test_account_id,removed_slack_sends:removedSends[client_key]||[]}))??null};}
 const signature=()=>gen?JSON.stringify(payload()):'';
 const dirty=()=>signature()!==baseline;
@@ -32,11 +32,12 @@ async function action(fn){if(busy)return;busy=true;$('workspace').inert=true;try
 let lastSlackSend=0;
 async function listTasks(){const revision=++searchRevision,items=await api('/api/tasks?q='+encodeURIComponent($('search').value)+($('onlyActive').checked?'&active=true':''));if(revision!==searchRevision)return;$('tasks').replaceChildren();for(const item of items){const b=button('',()=>action(()=>selectTask(item.id)),'task');b.dataset.id=item.id;b.dataset.status=item.status||'active';b.setAttribute('aria-current',String(task?.id===item.id));if(item.jira_id)b.append(el('strong',item.jira_id));b.append(el('span',item.title||'Без названия'));if(item.status==='done')b.append(el('em','done'));
 // Drawn from state, not patched afterwards: the list is rebuilt after every save.
-// The sidebar mirrors the open set, so the dot only belongs to that task.
-const count=String(item.id)===currentTaskId()?unreadCount():0;if(count){b.dataset.replies='new';b.append(el('span',count>1?`+${count}`:'новый ответ','replies-dot'));}
-$('tasks').append(b);}}function adoptSet(value){currentSet=value;setImage=value?.default_image||null;generationKey=value?.generation_key||null;removedSends={};replyBaseline={};caseReplies={};cases=value?value.cases.map(c=>({...c,client_key:c.client_key||uuid()})):null;for(const c of cases||[])if(c.id)setReplyBaseline(c);linkAccounts();renderMentions();renderCaseShots();renderCases();restoreTaskReplies();if(value&&value.id){startReplyStream();}else{stopReplyStream();}
-// The region directory belongs to the task being opened, not to whatever was
-// loaded at startup: reload it so the panel offers this region's people.
+// Counts come from owner-scoped persistent state, including closed tasks.
+const count=Number(item.unread_count)||0;if(count){b.dataset.replies='new';b.append(el('span',count>1?`+${count}`:'новый ответ','replies-dot'));}
+$('tasks').append(b);}}function adoptSet(value){
+currentSet=value;setImage=value?.default_image||null;generationKey=value?.generation_key||null;removedSends={};
+cases=value?value.cases.map(c=>({...c,client_key:c.client_key||uuid()})):null;
+linkAccounts();renderMentions();renderCaseShots();renderCases();restoreCaseReplies();startReplyStream();
 loadMentions().catch(()=>{});}
 async function listSets(){return task?await api(`/api/tasks/${task.id}/sets`):[];}
 // A duplicate is a new ticket, not a clipboard entry: the server copies the
@@ -52,9 +53,18 @@ await selectTask(result.task.id);
 notice(`Создана копия тикета: «${result.task.title||'Без названия'}».`);}
 function showTask(){ $('jiraId').value=task?.jira_id||'';$('taskTitle').value=task?.title||'';$('deleteTask').hidden=!task;const toggle=$('toggleStatus');toggle.hidden=!task;const done=task?.status==='done';toggle.textContent='Статус: '+(task?.status||'active');toggle.classList.toggle('done',!!done);toggle.setAttribute('aria-pressed',String(!!done));toggle.title=done?'Вернуть в активные':'Пометить как done';$('dates').textContent=task?`Изменена ${date(task.updated_at)}`:'Черновик · ещё не сохранён';gen.lockRegion(!!task?.region);}
 async function selectTask(id){stash();const key='task:'+id;const saved=unstash(key);
+// Another ticket is being opened: a reply that lands now must not fetch the
+// previous set against this task's id and repaint it over the new one.
 task=await api(`/api/tasks/${id}`);draftKey=task.client_key||uuid();
 const draft=saved||unstash(draftKey);
-if(draft){restoreDraft(draft);await listTasks();notice(`Открыта ${name()} · восстановлены несохранённые изменения.`);return;}
+if(draft){// A draft snapshot has no replies (they live in the database), so its cases
+// would paint every thread empty and move the mark of a live reply to history.
+// The replies already fetched for this ticket are carried over.
+const fetched=new Map((cases||[]).map(c=>[String(c.id),c.slack_replies]));
+restoreDraft(draft);
+cases=(cases||[]).map(c=>({...c,slack_replies:fetched.get(String(c.id))||c.slack_replies||[]}));
+
+renderCases();restoreCaseReplies();await listTasks();notice(`Открыта ${name()} · восстановлены несохранённые изменения.`);return;}
 accounts=task.test_accounts||[];deletedAccountIds=[];removedSends={};gen.restore(task.settings);restoreMentions(task.settings);gen.setAccountOptions(accounts);showTask();const items=await listSets();adoptSet(items.length?await api(`/api/tasks/${id}/sets/${items[0].id}`):null);renderAccounts();baseline=signature();markedSignature='';await listTasks();notice(`Открыта ${name()}`);}
 // The generator stores the licence of the task; WebView cases ship that build.
 function currentLicence(){const licence=gen&&gen.snapshot?gen.snapshot().fields.license:'';return ['com','pinco','zazino'].includes(licence)?licence:'';}
@@ -69,11 +79,8 @@ function imageUrl(image){return image&&image.id?'/api/case-images/'+image.id+'?v
 function renderSetImage(){const info=$('setImageInfo');if(!info)return;info.textContent=setImage?`${setImage.filename} · ${date(setImage.updated_at)} · применяется ко всем кейсам без своей картинки.`: 'Не выбрана. Загрузите один раз — она добавится в Slack ко всем кейсам.';$('applyImageToAll').checked=applyImageToAll;}
 function name(){return task?.jira_id||task?.title||'Без названия';}
 function restoreDraft(draft){task=draft.task||task;draftKey=draft.task?.client_key||draftKey;accounts=draft.accounts;deletedAccountIds=draft.deletedAccountIds;removedSends=draft.removedSends;currentSet=draft.currentSet;generationKey=draft.generationKey;mentionEdits=draft.mentionEdits;gen.restore(draft.settings);restoreMentions(draft.settings);gen.setAccountOptions(accounts);showTask();cases=draft.cases;linkAccounts();renderMentions();renderCases();renderAccounts();listSets();baseline=draft.baseline;markedSignature='';
-// A restored draft keeps the same set, so replies must keep arriving too.
-// The reply baseline is NOT reset: existing answers stay history, not news.
-for(const c of cases||[])if(c.id&&!(c.id in replyBaseline))setReplyBaseline(c);
-restoreCaseReplies();restoreTaskReplies();
-if(currentSet&&currentSet.id){startReplyStream();}else{stopReplyStream();}}
+restoreCaseReplies();startReplyStream();
+refreshReplies().catch(e=>notice(e.message,true));}
 async function newDraft(check=true){stash();task=null;accounts=[];deletedAccountIds=[];draftKey=uuid();gen.restore();mentionEdits={};renderMentions();accounts=await gen.loadAccounts();showTask();adoptSet(null);renderAccounts();await listSets();baseline=signature();markedSignature='';await listTasks();notice('Черновик готов. Заполните параметры и сгенерируйте кейсы.');}
 async function saveWork(){importAccounts();const sent=accounts.map(a=>a.id);const result=await api('/api/tasks/save','POST',payload());task=result.task;accounts=task.test_accounts;if(cases)for(const c of cases){const k=String(c.test_account_id);if(result.aliases&&result.aliases[k]!==undefined)c.test_account_id=result.aliases[k];}deletedAccountIds=[];gen.setAccountOptions(accounts);adoptSet(result.set);showTask();renderAccounts();await listSets();baseline=signature();markedSignature='';drafts.delete(draftKey);await listTasks();notice('Сохранено: настройки, аккаунты и текущие кейсы.');}
 function renderCasePickers(){for(const card of $('cases').children){const id=card.dataset.caseId;const record=(cases||[]).find(c=>String(c.id||c.client_key)===id);const select=card.querySelector('select[aria-label="Тестовый аккаунт"]');if(!record||!select)continue;const current=record.test_account_id||'';select.replaceChildren();const none=el('option','Без назначения');none.value='';select.append(none);for(const a of accounts){const o=el('option',`${a.name} · ${a.account_id||a.login||'без ID'}`);o.value=a.id;select.append(o);}select.value=accounts.some(a=>a.id===current)?current:'';}}
@@ -185,8 +192,7 @@ const foldable=el('div',undefined,'case-foldable');const long=el('div',undefined
 // folding keeps the title, the new-reply chip and the toolbar visible.
 if(foldedCases[key]){collapse.dataset.folded='true';collapse.textContent='Развернуть кейс';foldable.hidden=true;}
 else collapse.dataset.folded='false';
-card.append(actions,heading,history,foldable);$('cases').append(card);}applyFilter();restoreCaseReplies();}
-function applyFilter(){for(const card of $('cases').children)card.hidden=!!$('statusFilter').value&&card.dataset.status!==$('statusFilter').value;}
+card.append(actions,heading,history,foldable);$('cases').append(card);renderHistory(record,history);}applyFilter();restoreCaseReplies();}function applyFilter(){for(const card of $('cases').children)card.hidden=!!$('statusFilter').value&&card.dataset.status!==$('statusFilter').value;}
 // A WebView case carries the build of its licence; say which one, and when
 // it was uploaded, before the tester sends anything.
 async function renderApkNote(host,record){host.replaceChildren();const licence=caseLicence(record);if(!licence){host.hidden=true;return;}host.hidden=false;try{const info=await api('/api/webview/apk-for/'+licence);if(!info.available){host.append(el('span',`WebView APK (${licence}): сборка не загружена — файл не прикрепится.`));host.classList.add('warn');return;}host.classList.remove('warn');host.append(el('span',`К сообщению будет прикреплён файл: ${info.filename} · сборка от ${date(info.uploaded_at)}`));}catch(e){host.textContent='Не удалось узнать сборку APK: '+e.message;}}
@@ -272,105 +278,94 @@ function renderHistory(record,host){
   renderReplies(record,host);
 }
 function renderReplies(record,host){
-  const replies=record.slack_replies||[];
-  if(!replies.length)return;
-  const box=el('div',undefined,'slack-replies');
-  const head=el('div',undefined,'slack-replies-head');
-  head.append(el('strong','Ответы в треде · '+replies.length));
-  // The only control that changes the read state. Clicking anywhere else in the
-  // card must leave it alone: the operator may be editing the case text.
-  const read=hasNews(record);
-  const toggle=button(
-    read?'Прочитано':'Отметить как непрочитанное',
-    ()=>read?markRepliesRead(record):markRepliesUnread(record),
-    'replies-toggle',
-  );
-  // Only the unread state is highlighted; a read thread keeps the plain chip.
-  toggle.dataset.state=read?'unread':'read';
-  head.append(toggle);
-  box.append(head);
-  for(const reply of replies){
-    const row=el('p',date(reply.received_at)+' · '+(reply.author_name||reply.author_id||'Slack')+': ');
-    row.append(el('span',reply.text||'(без текста)'));
-    box.append(row);
+  const groups=new Map();
+  for(const reply of record.slack_replies||[]){
+    const key=reply.channel+':'+reply.thread_ts;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(reply);
   }
-  host.append(box);
+  for(const replies of groups.values()){
+    const unread=replies.some(r=>r.unread);
+    const box=el('div',undefined,'slack-replies');
+    if(unread)box.dataset.replies='new';
+    const head=el('div',undefined,'slack-replies-head');
+    head.append(el('strong','Ответы в треде · '+replies.length));
+    const ids=replies.map(r=>r.id); // Only these displayed replies are acknowledged.
+    const toggle=button(unread?'Отметить как прочитанное':'Отметить как непрочитанное',
+      ()=>action(()=>setRepliesRead(record,ids,unread)), 'replies-toggle');
+    toggle.dataset.state=unread?'unread':'read';head.append(toggle);box.append(head);
+    for(const reply of replies){
+      const row=el('p',date(reply.received_at)+' · '+(reply.author_name||reply.author_id||'Slack')+': ');
+      if(reply.unread)row.dataset.replies='new';
+      row.append(el('span',reply.text||'(без текста)'));box.append(row);
+    }
+    host.append(box);
+  }
 }
-// Replies known when the set was opened. Anything at or below this ts is
-// history, not news: reloading or saving must not light up a case.
-let replyBaseline={};
-function setReplyBaseline(record){const last=(record.slack_replies||[]).reduce((max,r)=>Math.max(max,parseFloat(r.ts)||0),0);replyBaseline[record.id]=last;}
-function isNewReply(record,reply){const known=replyBaseline[record.id]||0;return (parseFloat(reply&&reply.ts)||0)>known;}
-async function refreshHistory(){if(!currentSet)return;const result=await api(setPath());for(const c of cases||[]){c.slack_sends=result.cases.find(r=>r.id===c.id)?.slack_sends||[];const host=document.querySelector(`[data-case-id="${c.id}"] .slack-history`);if(host)renderHistory(c,host);}await refreshReplies();restoreTaskReplies();}
-async function refreshReplies(){for(const c of cases||[]){if(!c.id)continue;try{const replies=await api(`${setPath()}/cases/${c.id}/slack-replies`);const fresh=replies.filter(r=>isNewReply(c,r));c.slack_replies=replies;if(fresh.length){setReplyBaseline(c);markNewReplies(c,fresh.length);}else if(!(c.id in replyBaseline)){setReplyBaseline(c);}const host=document.querySelector(`[data-case-id="${c.id}"] .slack-history`);if(host)renderHistory(c,host);}catch(e){}}}
-// Replies arrive without a page reload. The backend pushes them over SSE the
-// moment Slack is stored; a slow timer is only a safety net for a dropped
-// connection, so a reply never waits for a poll tick.
-const REPLY_POLL_MS=120000;
-let replyTimer=null,replyStream=null;
-/** Replies seen per case, so a card keeps its badge when renderCases() runs again. */
-let caseReplies={};
-/** True while a case carries replies the operator has not acknowledged yet. */
-function hasNews(record){return !!caseReplies[String(record.id)];}
-/** Cases of the open set that still carry news; the sidebar mirrors this. */
-function unreadCount(){let total=0;for(const key of Object.keys(caseReplies))total+=caseReplies[key];return total;}
-function startReplyPolling(){if(replyTimer)return;replyTimer=setInterval(()=>{if(document.hidden||!currentSet||busy)return;if(replyStream&&replyStream.readyState===EventSource.OPEN)return;refreshReplies().catch(()=>{});},REPLY_POLL_MS);}
-function stopReplyStream(){if(replyStream){replyStream.close();replyStream=null;}}
-function startReplyStream(){stopReplyStream();if(!currentSet||typeof EventSource==='undefined')return;
-replyStream=new EventSource(`${setPath()}/stream`);
-replyStream.onmessage=event=>{let data;try{data=JSON.parse(event.data);}catch{return;}if(data.type!=='reply')return;
-const caseIds=(data.case_ids||[]).map(Number);
-for(const c of cases||[]){if(!caseIds.includes(Number(c.id)))continue;const entry={ts:data.ts,text:data.text,author_id:data.author,received_at:data.received_at};const known=replyBaseline[c.id]||0;c.slack_replies=[...(c.slack_replies||[]),entry];if((parseFloat(entry.ts)||0)>known){replyBaseline[c.id]=parseFloat(entry.ts)||0;markNewReplies(c,1);}const host=document.querySelector(`[data-case-id="${c.id}"] .slack-history`);if(host)renderHistory(c,host);}}
-// EventSource reconnects on its own, but replies that landed while the tab was
-// asleep would wait for the slow poll: fetch once now to close that gap.
-replyStream.onerror=()=>{if(document.hidden||!currentSet||busy)return;refreshReplies().catch(()=>{});};
+function hasNews(record){return (record.slack_replies||[]).some(r=>r.unread);}
+function paintCaseReplies(record,card){
+  if(!card)return;
+  const count=(record.slack_replies||[]).filter(r=>r.unread).length;
+  card.querySelector('.replies-badge')?.remove();
+  if(!count){delete card.dataset.replies;return;}
+  card.dataset.replies='new';
+  card.querySelector('h3')?.append(el('span',(count>1?`+${count}`:'новый ответ')+' · Slack','replies-badge'));
 }
-function markNewReplies(record,fresh){const id=String(record.id);caseReplies[id]=(caseReplies[id]||0)+fresh;const card=document.querySelector(`[data-case-id="${record.id}"]`);paintCaseReplies(record,card,fresh);
-// The «Прочитано» action lives inside the thread block, so redraw it here too:
-// the badge alone would leave the operator without a way to dismiss it.
-const host=card?.querySelector('.slack-history');if(host)renderHistory(record,host);
-// The sidebar must say the same thing: a reply belongs to the open task too.
-// The id comes from the payload first: `task` is still null while `selectTask`
-// awaits its request, and a reply can land exactly in that window.
-const taskId=currentTaskId();
-// One source of truth: the sidebar shows what the cases say, so the two can
-// never drift apart after a read/unread toggle.
-if(taskId){const total=unreadCount();if(total)markTaskReplies(taskId,total);else clearTaskReplies(taskId);listTasks();}
-notice(`Новые ответы в Slack: ${fresh}.`);}
-/** The id of the task the open set belongs to, even if `task` is stale. */
-function currentTaskId(){
-  // `currentSet` comes straight from the API and always carries its task id,
-  // so it survives a reload or a draft restore where `task` may be stale.
-  if(currentSet?.task_id!=null)return String(currentSet.task_id);
-  if(task?.id!=null)return String(task.id);
-  const node=document.querySelector('#tasks .task[aria-current="true"]');
-  return node?.dataset.id||null;
+function restoreCaseReplies(){
+  for(const record of cases||[]){
+    const card=document.querySelector(`[data-case-id="${record.id}"]`);
+    paintCaseReplies(record,card);
+    const host=card?.querySelector('.slack-history');if(host)renderHistory(record,host);
+  }
 }
-function paintCaseReplies(record,card,fresh){if(!card)return;const count=fresh??caseReplies[String(record.id)];if(!count)return;card.dataset.replies='new';const heading=card.querySelector('h3');if(heading&&!heading.querySelector('.replies-badge')){const badge=el('span',(count>1?`+${count}`:'новый ответ')+' · Slack','replies-badge');heading.append(badge);}}/** Repaint case badges lost when renderCases() rebuilt the cards. */
-function restoreCaseReplies(){for(const c of cases||[]){if(!c.id)continue;const card=document.querySelector(`[data-case-id="${c.id}"]`);paintCaseReplies(c,card);}}
-function markTaskReplies(taskId,count){const node=document.querySelector(`#tasks .task[data-id="${taskId}"]`);if(!node)return;node.dataset.replies='new';let dot=node.querySelector('.replies-dot');if(!dot){dot=el('span','','replies-dot');node.append(dot);}dot.textContent=count>1?`+${count}`:'новый ответ';}
-/** Paint every remembered task mark; call after the list is rebuilt. */
-function restoreTaskReplies(){const taskId=currentTaskId();const total=unreadCount();if(taskId&&total)markTaskReplies(taskId,total);}
-function clearTaskReplies(taskId){const key=String(taskId);const node=document.querySelector(`#tasks .task[data-id="${taskId}"]`);if(node){delete node.dataset.replies;node.querySelector('.replies-dot')?.remove();}}
-function clearRepliesMark(record){delete caseReplies[String(record.id)];const card=document.querySelector(`[data-case-id="${record.id}"]`);if(card){delete card.dataset.replies;card.querySelector('.replies-badge')?.remove();}}
-/** Mark every reply of one case as read: badge, sidebar mark and the button. */
-function markRepliesRead(record){
-  clearRepliesMark(record);
-  // The task entry only stays lit while some case still has news.
-  const taskId=currentTaskId();
-  if(taskId){const total=unreadCount();if(total)markTaskReplies(taskId,total);else clearTaskReplies(taskId);}
-  const host=document.querySelector(`[data-case-id="${record.id}"] .slack-history`);
-  if(host)renderHistory(record,host);
+function restoreTaskReplies(){listTasks().catch(e=>notice(e.message,true));}
+async function setRepliesRead(record,ids,read){
+  const set=currentSet;
+  const replies=await api(`${setPath()}/cases/${record.id}/reply-read`,'POST',{reply_ids:ids,read});
+  if(currentSet===set){record.slack_replies=replies;restoreCaseReplies();}
+  await refreshReplies();
 }
-/** Put the news mark back: the thread still has replies worth another look. */
-function markRepliesUnread(record){
-  caseReplies[String(record.id)]=1;
-  const card=document.querySelector(`[data-case-id="${record.id}"]`);
-  paintCaseReplies(record,card,1);
-  const taskId=currentTaskId();
-  if(taskId)markTaskReplies(taskId,unreadCount());
-  const host=card?.querySelector('.slack-history');
-  if(host)renderHistory(record,host);
+let replyTimer=null,replyStream=null,replyRefresh=null,replyRefreshAgain=false;
+async function refreshReplies(){
+  if(replyRefresh){replyRefreshAgain=true;return replyRefresh;}
+  replyRefresh=(async()=>{
+    do{
+      replyRefreshAgain=false;
+      const set=currentSet;
+      if(set){
+        const result=await api(`/api/tasks/${set.task_id}/sets/${set.id}`);
+        if(currentSet===set){
+          for(const record of cases||[]){
+            const fresh=result.cases.find(c=>c.id===record.id);
+            if(fresh)record.slack_replies=fresh.slack_replies;
+          }
+          restoreCaseReplies();
+        }else replyRefreshAgain=true;
+      }
+      await listTasks();
+    }while(replyRefreshAgain);
+  })();
+  try{await replyRefresh;}finally{replyRefresh=null;}
+}
+async function refreshHistory(){
+  if(!currentSet)return;
+  const set=currentSet,result=await api(setPath());
+  if(currentSet!==set)return;
+  for(const c of cases||[])c.slack_sends=result.cases.find(r=>r.id===c.id)?.slack_sends||[];
+  await refreshReplies();
+}
+function startReplyPolling(){
+  if(replyTimer)return;
+  // Reconcile even when SSE appears open; also covers sleep, queue loss and other tabs.
+  replyTimer=setInterval(()=>{if(!document.hidden)refreshReplies().catch(e=>notice(e.message,true));},30000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshReplies().catch(e=>notice(e.message,true));});
+  startReplyStream();
+}
+function startReplyStream(){
+  if(replyStream||typeof EventSource==='undefined')return;
+  replyStream=new EventSource('/api/tasks/reply-stream');
+  replyStream.onmessage=()=>refreshReplies().catch(e=>notice(e.message,true));
+  replyStream.onopen=()=>refreshReplies().catch(e=>notice(e.message,true));
 }
 /**
  * Header of a manually added case, built by the generator from its own tables.
@@ -447,8 +442,3 @@ $('openWebview').onclick=()=>{showScreen('webview');loadApks().catch(e=>apkProbl
 $('closeWebview').onclick=()=>showScreen('tasks');
 $('apkUpload').onclick=()=>action(uploadApk);$('requestBuild').onclick=()=>action(requestBuild);
 (async()=>{gen=await generatorReady;await gen.ready;gen.configure({beforeGenerate:()=>!cases?.length||confirm('Заменить текущие кейсы новой генерацией? Изменения будут записаны по кнопке «Сохранить».'),onGenerated:generated,onChange:()=>scheduleMentions(),beforeRegionChange:()=>!cases?.length||confirm('Сменить регион и сбросить сгенерированные кейсы?'),onRegionChange:()=>action(async()=>{accounts=await gen.loadAccounts();deletedAccountIds=[];adoptSet(null);renderAccounts();await syncMentions({force:true});notice('Загружены пользователи выбранного региона.');})});restoreOnlyActive();rememberPanels();await newDraft(false);await loadMentions();await slackStatus();startReplyPolling();})().catch(e=>notice(e.message,true));
-// Opening a case clears its "new replies" badge; the replies stay in the list.
-$('cases').addEventListener('click',event=>{
-  // The read state belongs to its own button: a click on the card may be an
-  // edit, a status change or a scroll, and none of them mean «я посмотрел».
-});

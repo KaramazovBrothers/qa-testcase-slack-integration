@@ -1,17 +1,7 @@
-"""Slack Events API: signature verification and reply ingestion.
+"""Signed Slack events, workspace-scoped routing and atomic reply/outbox storage.
 
-Slack cannot subscribe to individual threads. The app receives every
-`message.channels` / `message.groups` event the user can see and this module
-decides which ones belong to a case we sent.
-
-Filtering rules, in order:
-  1. HTTP level: verify the request signature and the timestamp window.
-  2. Slack envelope: ignore retries (`x-slack-retry-num`), URL verification,
-     bot/app messages and edits.
-  3. Ownership: the (channel, thread_ts) pair must match a recorded send.
-  4. Self-authored messages: skipped by message ts, not by author, because the
-     same person may legitimately answer in the thread later.
-  5. Deduplication: one event_id is processed at most once.
+Retries are processed idempotently. Only recorded outgoing timestamps are
+self messages; delayed human answers remain unread until explicitly acknowledged.
 """
 from __future__ import annotations
 
@@ -27,9 +17,6 @@ from app import slack_stream
 VERSION = "v0"
 MAX_CLOCK_SKEW_SECONDS = 5 * 60
 SUPPORTED_EVENTS = {"message"}
-# Slack retries a delivery only a few times, so an event id never has to be
-# remembered for long. Keeping a week is generous and keeps the table small.
-EVENT_LOG_TTL_SECONDS = 7 * 24 * 3600
 # Slack retries a delivery only a few times, so an event id never has to be
 # remembered for long. Keeping a week is generous and keeps the table small.
 EVENT_LOG_TTL_SECONDS = 7 * 24 * 3600
@@ -79,25 +66,6 @@ def verify_signature(
         raise SignatureError("Signature mismatch")
 
 
-def _seen(event_id: str | None) -> bool:
-    if not event_id:
-        return False
-    with storage.connection() as db:
-        return db.execute(
-            "SELECT 1 FROM slack_events WHERE event_id=?", (event_id,)
-        ).fetchone() is not None
-
-
-def _remember(event_id: str | None, event_type: str, outcome: str) -> None:
-    if not event_id:
-        return
-    with storage.connection() as db:
-        db.execute(
-            "INSERT OR IGNORE INTO slack_events(event_id,event_type,received_at,outcome) VALUES(?,?,?,?)",
-            (event_id, event_type, now(), outcome),
-        )
-
-
 def prune_events(ttl_seconds: int = EVENT_LOG_TTL_SECONDS) -> int:
     """Drop deliveries older than the retry window; returns rows deleted.
 
@@ -107,30 +75,6 @@ def prune_events(ttl_seconds: int = EVENT_LOG_TTL_SECONDS) -> int:
     floor = (datetime.now(timezone.utc) - timedelta(seconds=ttl_seconds)).isoformat()
     with storage.connection() as db:
         return db.execute("DELETE FROM slack_events WHERE received_at<?", (floor,)).rowcount
-
-
-def _send_for_thread(channel: str, thread_ts: str):
-    """The send a thread reply belongs to.
-
-    A thread is identified by its start, which is usually `thread_ts`, but a
-    case body can also be the start of its own thread when the recorded start
-    is not ours. Looking at both columns keeps a reply attached to its case.
-    """
-    with storage.connection() as db:
-        return db.execute(
-            """SELECT * FROM slack_sends
-               WHERE channel=? AND (thread_ts=? OR ts=?)
-               ORDER BY id LIMIT 1""",
-            (channel, thread_ts, thread_ts),
-        ).fetchone()
-
-
-def _is_timestamp(value) -> bool:
-    try:
-        float(value)
-    except (TypeError, ValueError):
-        return False
-    return True
 
 
 def is_own_message(row, ts: str) -> bool:
@@ -147,53 +91,6 @@ def is_own_message(row, ts: str) -> bool:
     return ts in own or ts == row["ts"]
 
 
-def _is_after_last_send(row, ts: str) -> bool:
-    """True when `ts` is newer than every message we posted in this thread.
-
-    Slack timestamps are `"<seconds>.<microseconds>"` strings, so a numeric
-    compare is safe. A message that is older than our own latest post cannot be
-    a new answer from a person: it is either our own echo or history.
-    """
-    own = [value for value in [*json.loads(row["own_ts"] or "[]"), row["ts"]]
-           if isinstance(value, str) and value and _is_timestamp(value)]
-    try:
-        candidate = float(ts)
-    except (TypeError, ValueError):
-        return False
-    return all(candidate > float(value) for value in own if value)
-
-
-def _save_reply(row, event: dict) -> bool:
-    """Store a reply once; returns False when it was already known."""
-    with storage.connection() as db:
-        cursor = db.execute(
-            """INSERT OR IGNORE INTO slack_replies
-               (send_id,event_id,channel,thread_ts,ts,author_id,author_name,text,received_at)
-               VALUES(?,?,?,?,?,?,?,?,?)""",
-            (
-                row["id"],
-                event.get("client_msg_id"),
-                event.get("channel", ""),
-                event.get("thread_ts") or "",
-                event.get("ts") or "",
-                event.get("user"),
-                None,
-                event.get("text") or "",
-                now(),
-            ),
-        )
-        return cursor.rowcount > 0
-
-
-def _cases_for_send(send_id: int) -> list[int]:
-    """Cases that share this send, so the UI can highlight each card."""
-    with storage.connection() as db:
-        return [row[0] for row in db.execute(
-            "SELECT case_id FROM slack_send_cases WHERE send_id=?",
-            (send_id,),
-        )]
-
-
 def handle_event(payload: dict, *, retry_num: str | None = None) -> dict:
     """Process one Events API payload.
 
@@ -207,66 +104,77 @@ def handle_event(payload: dict, *, retry_num: str | None = None) -> dict:
     event = payload.get("event") or {}
     event_type = event.get("type", "")
 
-    if retry_num:
-        # Slack retries when the first answer was too slow; processing the same
-        # payload twice would duplicate replies.
-        _remember(event_id, event_type, "retry-ignored")
-        return {"status": "ignored", "reason": "retry"}
-
+    # Retries are legitimate deliveries. The unique (send_id, ts) constraint
+    # deduplicates them, including after a crash before the first transaction committed.
     if event_type not in SUPPORTED_EVENTS:
         return {"status": "ignored", "reason": "unsupported-event"}
-    if event.get("subtype"):
-        # bot_message, message_changed, message_deleted and friends.
-        _remember(event_id, event_type, "subtype-ignored")
+    if event.get("subtype") not in (None, "thread_broadcast", "file_share"):
         return {"status": "ignored", "reason": "subtype"}
     if event.get("bot_id") or event.get("app_id"):
-        _remember(event_id, event_type, "bot-ignored")
         return {"status": "ignored", "reason": "bot"}
-
-    channel = event.get("channel")
-    thread_ts = event.get("thread_ts")
-    ts = event.get("ts")
+    channel, thread_ts, ts = (event.get(k) for k in ("channel", "thread_ts", "ts"))
     if not channel or not thread_ts or not ts:
-        # Only replies inside a thread matter; a root message is our own send.
         return {"status": "ignored", "reason": "not-a-thread-reply"}
-
-    row = _send_for_thread(channel, thread_ts)
-    if row is None:
-        return {"status": "ignored", "reason": "unknown-thread"}
-    # Our own messages are recognised by ts before deduplication: Slack also
-    # echoes what the app posts, and those echoes must never be stored.
-    if is_own_message(row, ts):
-        _remember(event_id, event_type, "own-message")
-        return {"status": "ignored", "reason": "own-message"}
-    # Nothing older than the last message we posted in this thread can be a new
-    # reply. This closes the send race: Slack may deliver the echo of the case
-    # body before record_send committed its ts, and such an echo must never be
-    # reported as a tester's answer.
-    if not _is_after_last_send(row, ts):
-        _remember(event_id, event_type, "pre-send-ignored")
-        return {"status": "ignored", "reason": "before-our-message"}
-    if _seen(event_id):
-        return {"status": "ignored", "reason": "duplicate-event"}
-
-    created = _save_reply(row, event)
-    _remember(event_id, event_type, "stored" if created else "duplicate-reply")
-    if created:
-        # Push immediately: the workspace redraws without waiting for a poll.
-        slack_stream.publish_reply(row["id"], _cases_for_send(row["id"]), {
-            "ts": ts,
-            "author_id": event.get("user"),
-            "text": event.get("text") or "",
-            "received_at": now(),
-        }, event_id=event_id)
-    return {"status": "stored" if created else "ignored", "send_id": row["id"]}
+    team = payload.get("team_id") or event.get("team")
+    # Missing workspace identity is accepted only for the legacy local account.
+    # A signed event must never be matched to another Slack workspace.
+    from app.local_access import access_mode
+    local_legacy = access_mode() != 'proxy' and not team
+    created = []
+    with storage.connection() as db:
+        sends = db.execute(
+            """SELECT * FROM slack_sends WHERE channel=? AND (thread_ts=? OR ts=?)
+               AND (team_id=? OR (? AND team_id IS NULL AND owner_user_id=?))
+               ORDER BY owner_user_id,id""",
+            (channel, thread_ts, thread_ts, team, local_legacy, storage.LOCAL_USER_ID),
+        ).fetchall()
+        if not sends:
+            return {"status": "ignored", "reason": "unknown-thread"}
+        if any(is_own_message(row, ts) for row in sends):
+            return {"status": "ignored", "reason": "own-message"}
+        # Serialise each owner's outbox writes: SSE cursors cannot skip a late
+        # commit with a smaller sequence number. Lock owners in stable order.
+        for owner in sorted({row['owner_user_id'] for row in sends}):
+            db.execute('SELECT id FROM users WHERE id=? FOR UPDATE', (owner,)).fetchone()
+        sends = [db.execute('SELECT * FROM slack_sends WHERE id=?', (r['id'],)).fetchone()
+                 for r in sends]
+        sends = [r for r in sends if r is not None]
+        if any(is_own_message(row, ts) for row in sends):
+            return {'status': 'ignored', 'reason': 'own-message'}
+        for row in sends:
+            reply = db.execute(
+                """INSERT INTO slack_replies
+                   (send_id,event_id,channel,thread_ts,ts,author_id,text,received_at)
+                   VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(send_id,ts) DO NOTHING RETURNING id""",
+                (row['id'], event_id, channel, thread_ts, ts, event.get('user'),
+                 event.get('text') or '', now()),
+            ).fetchone()
+            if reply is None:
+                continue
+            cases = [r[0] for r in db.execute(
+                'SELECT case_id FROM slack_send_cases WHERE send_id=?', (row['id'],))]
+            frame = {'type': 'reply', 'event_id': f"reply-{reply['id']}",
+                     'send_id': row['id'], 'case_ids': cases, 'reply_id': reply['id']}
+            # The reply and durable notification commit together, or neither does.
+            slack_stream.file_event(frame, db=db)
+            created.append(row['id'])
+        db.execute(
+            """INSERT INTO slack_events(event_id,event_type,received_at,outcome)
+               VALUES(?,?,?,?) ON CONFLICT(event_id) DO NOTHING""",
+            (event_id or f'{team}:{channel}:{ts}', event_type, now(), 'stored'),
+        )
+    return ({'status': 'stored', 'send_id': created[0]} if created else
+            {'status': 'ignored', 'reason': 'duplicate-reply'})
 
 
 def replies_for_case(db, case_id: int) -> list[dict]:
     """Replies attached to a case, oldest first, for the UI."""
     rows = db.execute(
-        """SELECT r.* FROM slack_replies r
+        """SELECT r.*, (rr.reply_id IS NULL) AS unread FROM slack_replies r
            JOIN slack_send_cases link ON link.send_id=r.send_id
-           WHERE link.case_id=? ORDER BY r.ts""",
+           JOIN slack_sends send ON send.id=r.send_id
+           LEFT JOIN slack_reply_reads rr ON rr.reply_id=r.id AND rr.user_id=send.owner_user_id
+           WHERE link.case_id=? ORDER BY r.ts,r.id""",
         (case_id,),
     )
     return [dict(row) for row in rows]

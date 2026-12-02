@@ -31,6 +31,20 @@ export function generateWalletCases(wallet) {
   const scanners = $('qrScanner').value === 'both' ? ['camera', 'app'] : [$('qrScanner').value];
   let scanIndex = 0;
 
+  /**
+   * Two underpayments: -1% and -15% of the requested sum.
+   *
+   * Integers only: the amount is floored, so a small request still produces a
+   * real underpayment (10 -> 9.9 -> 9, never 10). One unit is the floor, so a
+   * tiny or placeholder amount never yields zero or a negative value.
+   */
+  function underpaidSums(requestSum) {
+    const requested = Number(requestSum);
+    if (!Number.isFinite(requested) || requested <= 0) return null;
+    const cut = (percent) => Math.max(1, Math.floor(requested - (requested * percent) / 100));
+    return [cut(1), cut(15)];
+  }
+
   function pay(steps, platform, paid, currency, card) {
     if (wallet && !qr && !checked('oneClick')) {
       steps.push(
@@ -69,7 +83,7 @@ export function generateWalletCases(wallet) {
     }
   }
 
-  function add(platform, kind, usd = false) {
+  function add(platform, kind, usd = false, paidOverride = null, underLabel = '') {
     const card = !wallet ? ''
       : $('cardNetwork').value === 'both'
         ? (cases.length === 0 ? 'Visa' : 'Mastercard')
@@ -87,13 +101,26 @@ export function generateWalletCases(wallet) {
 
     let paid = sum;
     if (kind === 'over') paid = val(usd ? 'usdOverPaid' : 'overPaid', usd ? 'USD_OVERPAY_ACTUAL_AMOUNT' : 'OVERPAY_ACTUAL_AMOUNT');
-    if (kind === 'under') paid = val(usd ? 'usdUnderPaid' : 'underPaid', usd ? 'USD_UNDERPAY_ACTUAL_AMOUNT' : 'UNDERPAY_ACTUAL_AMOUNT');
+    // An explicit amount wins: the second underpayment is computed from the
+    // requested sum, the field stays editable for the first one.
+    if (kind === 'under') paid = paidOverride != null ? String(paidOverride)
+      : val(usd ? 'usdUnderPaid' : 'underPaid', usd ? 'USD_UNDERPAY_ACTUAL_AMOUNT' : 'UNDERPAY_ACTUAL_AMOUNT');
 
-    const steps = baseSteps(platform, usd);
+    const steps = baseSteps(platform, usd, kind === 'balance');
     // Where the provider page has just opened: the cashier-return precheck
     // belongs there, before any payment step.
     const providerIndex = steps.length;
     let pre = wallet ? 'На тестовом устройстве настроен ' + wallet + ' и добавлена карта ' + card + '.' : '';
+    // The balance is a device fact, not a request parameter: the header carries
+    // the card balance and the request must be above it.
+    let balance = null;
+    if (kind === 'balance') {
+      const requested = Number(sum);
+      balance = Number.isFinite(requested) && requested > 1
+        ? String(Math.max(1, Math.floor(requested / 2)))
+        : '1';
+      pre += ' На тестовой карте ' + card + ' остаток ' + balance + ' ' + currency + '.';
+    }
 
     const returnsFromWallet = !isDesktop(platform)
       && ((qr && $('qrMobile').value === 'button') || checked('oneClick'))
@@ -115,6 +142,14 @@ export function generateWalletCases(wallet) {
         kind === 'expiry' ? 'Дождаться окончания таймера заявки.' : 'Вернуться к заявке и отменить её кнопкой отмены.',
         'Попробовать подтвердить оплату исходной заявки в кошельке после отмены или окончания таймера. Не создавать новую заявку. Если оплата недоступна, зафиксировать причину и проверить отсутствие списания; оставшиеся шаги оплаты не выполнять.',
       );
+    } else if (kind === 'balance') {
+      steps.push(
+        'Открыть платёжное окно ' + wallet + '.',
+        'Выбрать карту ' + card + ' в кошельке.',
+        'Попробовать выполнить оплату на сумму заявки. Убедиться, что кошелёк или банк отклоняет операцию из-за недостатка средств на карте, и зафиксировать сумму остатка карты и текст отказа.',
+        'Не пополнять карту, не менять сумму заявки и не пытаться оплатить повторно.',
+        'Вернуться к платёжной форме провайдера и убедиться, что заявка осталась в статусе pending.',
+      );
     } else if (kind === 'expiry' || kind === 'before') {
       pre += (pre ? ' ' : '') + 'Сохранить платёжные данные ДО '
         + (kind === 'expiry' ? 'окончания таймера' : 'отмены заявки') + '.';
@@ -135,18 +170,27 @@ export function generateWalletCases(wallet) {
     if (kind === 'over' || kind === 'under') {
       steps.push('Фактическая сумма должна быть ' + (kind === 'over' ? 'больше' : 'меньше') + ' суммы заявки.');
     }
-
+    if (underLabel) {
+      // Say the exact amount once: the tester must not recompute the percentage.
+      steps.push('Фактическая сумма недоплаты: ' + paid + ' ' + currency + '.');
+    }
     const h2h = $('integration').value === 'H2H';
     const special = ['after', 'before', 'expiry'].includes(kind);
-    if (kind === 'after') {
-      steps.push('Сразу после перевода вернуться ' + (h2h ? 'в кассу' : 'к платёжной форме провайдера')
-        + ' и нажать кнопку отмены. Подтвердить отмену, если требуется. Если кнопка уже недоступна, показать это на видео.');
-    } else {
-      steps.push(h2h ? 'Вернуться в кассу.' : 'Вернуться к платёжной форме провайдера.');
+    // A declined payment returns nothing to the cashier: the case ends where
+    // the refusal is shown, so no cashier steps follow.
+    if (kind !== 'balance') {
+      if (kind === 'after') {
+        steps.push('Сразу после перевода вернуться ' + (h2h ? 'в кассу' : 'к платёжной форме провайдера')
+          + ' и нажать кнопку отмены. Подтвердить отмену, если требуется. Если кнопка уже недоступна, показать это на видео.');
+      } else {
+        steps.push(h2h ? 'Вернуться в кассу.' : 'Вернуться к платёжной форме провайдера.');
+      }
     }
 
     const receiptIndex = steps.length;
-    if (kind === 'expiry') {
+    if (kind === 'balance') {
+      steps.push('Убедиться, что списание по карте не произошло и заявка в кассе осталась неоплаченной.');
+    } else if (kind === 'expiry') {
       steps.push('После фактической оплаты подождать и убедиться, что форма с истёкшим таймером не реагирует на оплату. Затем самостоятельно вернуться в кассу.');
     } else if (h2h) {
       steps.push(special
@@ -161,6 +205,7 @@ export function generateWalletCases(wallet) {
       regular: 'успешный депозит',
       over: 'переплата',
       under: 'недоплата',
+      balance: 'сумма больше баланса карты',
       expiry: 'оплата после окончания таймера',
       before: 'отмена, затем оплата',
       after: 'оплата, затем отмена',
@@ -171,10 +216,24 @@ export function generateWalletCases(wallet) {
     const paymentFeature = paymentFeatures.join(' + ');
 
     cases.push({
-      title: (wallet ? wallet + ' / ' + card + ' - ' : '') + platform + ' - ' + (usd ? 'USD + ' : '') + titles[kind] + (paymentFeature ? ' + ' + paymentFeature : ''),
-      platform, sum, currency, usd, steps, pre, receiptIndex, providerIndex, kind, card,
+      title: (wallet ? wallet + ' / ' + card + ' - ' : '') + platform + ' - ' + (usd ? 'USD + ' : '') + titles[kind]
+        + (kind === 'under' && underLabel ? ' ' + underLabel : '')
+        + (paymentFeature ? ' + ' + paymentFeature : ''),
+      platform, sum: balance ?? sum, currency, usd, steps, pre, receiptIndex, providerIndex, kind, card, underLabel,
     });
     used.add(platform);
+  }
+
+  // A second underpayment with the same requested sum, at -15%: one platform
+  // gets -1%, the next free platform gets -15%. A platform that already has a
+  // regular case keeps it - an ordinary flow is mandatory - so the second
+  // underpayment goes to a platform that has no case yet; only when none is
+  // left does it become an extra case on the first browser.
+  function addSecondUnderpayment(usd) {
+    const sums = underpaidSums(val(usd ? 'usdUnderRequest' : 'underRequest', usd ? 'USD_UNDER_REQUEST_AMOUNT' : 'UNDER_REQUEST_AMOUNT'));
+    if (!sums) return;
+    const free = browsers.find((platform) => !used.has(platform));
+    add(free || browsers[0], 'under', usd, sums[1], '(-15%)');
   }
 
   if (wallet) {
@@ -185,6 +244,9 @@ export function generateWalletCases(wallet) {
     } else if (com) {
       add(browsers[0], 'regular', true);
     }
+    // A wallet card has a limit: the requested sum must be above the balance
+    // of the card stored in the wallet (runs on the last free platform).
+    add(browsers.find((platform) => !used.has(platform)) || browsers[browsers.length - 1], 'balance', com);
     if (checked('timer')) add(browsers[0], 'expiry');
     if (checked('cancel')) {
       add(browsers[0], 'before');
@@ -216,6 +278,8 @@ export function generateWalletCases(wallet) {
       browsers.forEach((platform) => { if (!used.has(platform)) add(platform, 'regular'); });
     }
   }
+
+  if (change) addSecondUnderpayment(com && !wallet);
 
   // One case checks the button: repeating it on every platform tests the same
   // behaviour several times and used to add a duplicate case of its own.

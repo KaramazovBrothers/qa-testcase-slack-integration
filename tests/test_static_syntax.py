@@ -39,21 +39,12 @@ class StaticSyntaxTests(unittest.TestCase):
         self.assertEqual(''.join(stripped).count('{'), ''.join(stripped).count('}'))
 
     def test_unread_replies_mark_is_explicit(self):
-        """A reply stays "news" until the operator toggles its own button.
-
-        The badge and the toggle must read the same flag, and nothing but that
-        button may clear or restore it — a click on the card is an edit.
-        """
-        js = (STATIC / 'workspace.js').read_text(encoding='utf-8')
-        self.assertIn('function hasNews(record)', js)
-        self.assertIn('Прочитано', js)
-        self.assertIn('Отметить как непрочитанное', js)
-        # No side effect on card clicks.
-        self.assertNotIn("if(record)markRepliesRead(record)", js)
-        cleared = [line for line in js.splitlines()
-                   if 'delete caseReplies[' in line]
-        self.assertEqual(len(cleared), 1, cleared)
-        self.assertIn('function clearRepliesMark(record)', cleared[0])
+        """Exercise state transitions in a DOM, rather than matching source text."""
+        result = subprocess.run(
+            ['node', '--test', 'tests/js/reply-state.test.js'],
+            cwd=STATIC.parent.parent, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_case_can_be_collapsed(self):
         """A long case folds into a small block and stays folded.

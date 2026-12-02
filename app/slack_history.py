@@ -40,8 +40,9 @@ def record_send(case_ids, response, user_id=storage.LOCAL_USER_ID, thread_ts=Non
     posted = [value for value in dict.fromkeys([*own_ts, ts]) if isinstance(value, str) and value]
     with storage.connection() as db:
         cursor = db.execute(
-            'INSERT INTO slack_sends(owner_user_id,channel,ts,sent_at,thread_ts,own_ts) VALUES(?,?,?,?,?,?)',
-            (user_id, channel, ts, now(), parent, json.dumps(posted)),
+            '''INSERT INTO slack_sends(owner_user_id,channel,ts,sent_at,thread_ts,own_ts,team_id)
+               VALUES(?,?,?,?,?,?,(SELECT slack_team_id FROM users WHERE id=?))''',
+            (user_id, channel, ts, now(), parent, json.dumps(posted), user_id),
         )
         send_id = cursor.lastrowid
         db.executemany('INSERT INTO slack_send_cases(send_id,case_id) VALUES(?,?)',
@@ -59,12 +60,31 @@ def append_own_message(send_id, ts, user_id=storage.LOCAL_USER_ID):
     if not isinstance(ts, str) or not ts:
         return
     with storage.connection() as db:
-        row = db.execute('SELECT own_ts FROM slack_sends WHERE id=? AND owner_user_id=?', (send_id, user_id)).fetchone()
+        row = db.execute('SELECT * FROM slack_sends WHERE id=? AND owner_user_id=?', (send_id, user_id)).fetchone()
         if row is None:
             return
+        related = db.execute(
+            """SELECT * FROM slack_sends WHERE channel=?
+               AND team_id IS NOT DISTINCT FROM ? AND thread_ts=? ORDER BY owner_user_id,id""",
+            (row['channel'], row['team_id'], row['thread_ts']),
+        ).fetchall()
+        for owner in sorted({r['owner_user_id'] for r in related} | {user_id}):
+            db.execute('SELECT id FROM users WHERE id=? FOR UPDATE', (owner,)).fetchone()
+        row = db.execute('SELECT own_ts FROM slack_sends WHERE id=?', (send_id,)).fetchone()
         own = json.loads(row['own_ts'] or '[]')
         own.append(ts)
         db.execute('UPDATE slack_sends SET own_ts=? WHERE id=?', (json.dumps(own), send_id))
+        # Slack may echo an outgoing note before its HTTP response gives us ts.
+        # Reconcile that exact timestamp, never suppress intervening human replies.
+        from app import slack_stream
+        from uuid import uuid4
+        for related_send in related:
+            deleted = db.execute('DELETE FROM slack_replies WHERE send_id=? AND ts=?',
+                                 (related_send['id'], ts)).rowcount
+            if deleted:
+                slack_stream.file_event({'type': 'sync', 'send_id': related_send['id'],
+                                         'event_id': str(uuid4())}, db=db)
+
 
 
 def read_send(send_id, user_id=storage.LOCAL_USER_ID):

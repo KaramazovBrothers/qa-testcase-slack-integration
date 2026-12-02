@@ -322,8 +322,8 @@ async def slack_events_endpoint(request: Request) -> JSONResponse:
 
     Public by design (Slack posts from its own servers), so the request is
     authenticated by the signing secret instead of the local-access middleware.
-    Slack requires an answer within three seconds; the work here is a few
-    SQL statements, so it stays synchronous and fast.
+    The database transaction runs off the event loop. Return success only
+    after durable storage; failed attempts can safely be retried by Slack.
     """
     body = await request.body()
     try:
@@ -345,8 +345,10 @@ async def slack_events_endpoint(request: Request) -> JSONResponse:
         # Slack checks the URL before enabling subscriptions.
         return JSONResponse({"challenge": payload.get("challenge", "")})
 
-    result = slack_events.handle_event(
-        payload, retry_num=request.headers.get("x-slack-retry-num"),
+    from starlette.concurrency import run_in_threadpool
+    result = await run_in_threadpool(
+        slack_events.handle_event, payload,
+        retry_num=request.headers.get("x-slack-retry-num"),
     )
     return JSONResponse({"ok": True, **result})
 

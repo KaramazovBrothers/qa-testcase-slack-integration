@@ -76,6 +76,34 @@ Optional: `QAHELPER_ACCESS_MODE=proxy` when the application runs behind the
 corporate SSO proxy, and `QAHELPER_IDENTITY_HEADER` — the header carrying the
 user e-mail that the proxy sets.
 
+For a shared deployment, `proxy` mode is required: local mode deliberately uses
+one local account. Only the authenticating proxy may reach the backend, and it
+must overwrite the identity header. Each account's Slack OAuth token and team
+are stored separately; a token alone does not establish a browser identity.
+
+Slack replies use HTTP Event Subscriptions (`/slack/events`), not Socket Mode.
+Recorded sends retain their Slack team ID. Events match that team, channel and
+thread, and browser subscriptions expose only the authenticated owner's sends.
+Replies and their durable SSE notifications commit in one transaction.
+The browser reconciles server state on connection and periodically, including
+when a different server worker received the Slack event.
+
+Unread state is stored in PostgreSQL per user and reply. Saving, opening a task,
+or reloading never acknowledges replies. Each thread's button acknowledges only
+the displayed reply IDs, so a concurrent answer stays unread. Schema upgrades
+run on application startup. Existing browser-only read marks are not imported:
+old replies without a server acknowledgement initially appear unread.
+
+Temporary regression checkpoint: before editing and after finishing changes, run
+`sh scripts/check_before_changes.sh`. It runs the complete existing check suite,
+including reply ownership, retry/transaction handling, persistent read state and
+DOM behaviour. It requires the project `.venv`, npm dependencies and a reachable
+test PostgreSQL database (`QAHELPER_TEST_DATABASE_URL`, default
+`postgresql:///qahelper_test`). Missing dependencies or failed tests stop the gate;
+it never restarts the application or sends messages to Slack. Live Slack delivery
+still needs a separate manual check. The legacy comparison remains optional via
+`LEGACY_GENERATOR`, as in `scripts/check.sh`.
+
 Slack channels are defined in `config/slack_routes.json`, which is tracked in
 the repository and already filled in; the format is described in
 `config/README.md`.

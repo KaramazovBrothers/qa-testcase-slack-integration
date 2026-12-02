@@ -204,6 +204,71 @@ def get_set(db, task_id, set_id, user_id=storage.LOCAL_USER_ID):
     return result
 
 
+@router.get('/reply-stream')
+async def user_reply_stream(user_id: CurrentUserId = storage.LOCAL_USER_ID):
+    from app.slack_stream import user_stream
+    return StreamingResponse(user_stream(user_id), media_type='text/event-stream',
+                             headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+
+
+class ReplyReadInput(Model):
+    reply_ids: list[int] = Field(min_length=1, max_length=5000)
+    read: StrictBool = True
+
+
+@router.post('/{task_id}/sets/{set_id}/cases/{case_id}/reply-read')
+def update_reply_read(task_id: int, set_id: int, case_id: int, payload: ReplyReadInput,
+                      user_id: CurrentUserId = storage.LOCAL_USER_ID):
+    from app import slack_events, slack_stream
+    from uuid import uuid4
+    with storage.connection() as db:
+        require_task(db, task_id, user_id)
+        require(db, 'case_sets', set_id, 'AND task_id=?', (task_id,))
+        require(db, 'test_cases', case_id, 'AND set_id=?', (set_id,))
+        db.execute('SELECT id FROM users WHERE id=? FOR UPDATE', (user_id,)).fetchone()
+        replies = slack_events.replies_for_case(db, case_id)
+        requested = set(payload.reply_ids)
+        selected = [r for r in replies if r['id'] in requested]
+        if len(selected) != len(requested):
+            raise HTTPException(404, 'Reply not found for this case')
+        for reply in selected:
+            if payload.read:
+                db.execute("""INSERT INTO slack_reply_reads(user_id,reply_id,read_at)
+                              VALUES(?,?,?) ON CONFLICT DO NOTHING""",
+                           (user_id, reply['id'], now()))
+            else:
+                db.execute('DELETE FROM slack_reply_reads WHERE user_id=? AND reply_id=?',
+                           (user_id, reply['id']))
+        for send_id in {r['send_id'] for r in selected}:
+            slack_stream.file_event({'type': 'read-state', 'send_id': send_id,
+                                     'event_id': str(uuid4())}, db=db)
+        return slack_events.replies_for_case(db, case_id)
+
+
+@router.get('/slack-sends')
+def read_slack_sends(user_id: CurrentUserId = storage.LOCAL_USER_ID):
+    """Which task each Slack message belongs to, for the open browser tab.
+
+    A reply can belong to a ticket other than the one on screen. The stream
+    frame carries only `send_id`, so the page needs this small map to file the
+    news under the right ticket instead of dropping it.
+    """
+    with storage.connection() as db:
+        rows = db.execute(
+            """SELECT send.id AS send_id, MIN(send_case.case_id) AS case_id,
+                      set_table.task_id AS task_id
+               FROM slack_sends send
+               JOIN slack_send_cases send_case ON send_case.send_id = send.id
+               JOIN test_cases test_case ON test_case.id = send_case.case_id
+               JOIN case_sets set_table ON set_table.id = test_case.set_id
+               JOIN tasks task ON task.id = set_table.task_id
+               WHERE task.owner_user_id = ?
+               GROUP BY send.id, set_table.task_id""",
+            (user_id,),
+        ).fetchall()
+    return [{'send_id': row['send_id'], 'case_id': row['case_id'], 'task_id': row['task_id']} for row in rows]
+
+
 @router.get('')
 def list_tasks(q: str = Query(default='', max_length=80),
                active: bool = Query(default=False),
@@ -211,7 +276,13 @@ def list_tasks(q: str = Query(default='', max_length=80),
     # `active=true` is the sidebar checkbox: finished tasks stay out of the way.
     with storage.connection() as db:
         return [dict(r) for r in db.execute(
-            "SELECT id,jira_id,title,status,created_at,updated_at FROM tasks "
+            "SELECT id,jira_id,title,status,created_at,updated_at, "
+            "(SELECT count(DISTINCT r.id) FROM case_sets cs "
+            "JOIN test_cases c ON c.set_id=cs.id "
+            "JOIN slack_send_cases l ON l.case_id=c.id "
+            "JOIN slack_replies r ON r.send_id=l.send_id "
+            "LEFT JOIN slack_reply_reads rr ON rr.reply_id=r.id AND rr.user_id=tasks.owner_user_id "
+            "WHERE cs.task_id=tasks.id AND rr.reply_id IS NULL) AS unread_count FROM tasks "
             # Case-insensitive search without instr()/strpos(): LIKE with lower()
             # behaves the same in PostgreSQL.
             "WHERE owner_user_id=? AND ("
@@ -428,15 +499,9 @@ async def workspace_stream(task_id: int, set_id: int, user_id: CurrentUserId = s
         require_task(db,task_id,user_id)
         require(db,'case_sets',set_id,'AND task_id=?',(task_id,))
 
-    queue = slack_stream.subscribe()
-    # Whatever was pushed while this tab was reconnecting (or before another
-    # worker took the Events API call) is replayed first; the live queue then
-    # carries anything newer. Duplicates are harmless: the UI keys replies by ts.
-    backlog = slack_stream.replay(None)
     return StreamingResponse(
-        slack_stream.stream(queue, backlog=backlog),
-        media_type='text/event-stream',
-        headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'},
+        slack_stream.user_stream(user_id), media_type='text/event-stream',
+        headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'},
     )
 
 

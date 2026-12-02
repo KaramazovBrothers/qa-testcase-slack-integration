@@ -25,7 +25,7 @@ export function header(platform, amount, currency, { usd = false, operation = 'd
 }
 
 /** Opening/login/payment steps that every deposit case starts with. */
-export function baseSteps(platform, usd = false) {
+export function baseSteps(platform, usd = false, decline = false) {
   const site = val('site', defaultSite());
   const steps = [];
   if (platform === PLATFORM_NATIVE) {
@@ -42,7 +42,11 @@ export function baseSteps(platform, usd = false) {
     : 'Авторизоваться указанным тестовым пользователем.');
   steps.push(
     'Открыть кассу, выбрать вкладку «Пополнить» и метод ' + paymentMethod(platform) + '.',
-    'Ввести указанную сумму заявки и нажать «Пополнить».',
+    // A declined payment never changes the request sum, and the card balance
+    // is unknown: the sum has to be picked above it on the test device.
+    decline
+      ? 'Ввести сумму заявки, которая больше остатка на балансе тестовой карты, и нажать «Пополнить».'
+      : 'Ввести указанную сумму заявки и нажать «Пополнить».',
   );
   steps.push($('integration').value === 'HPP'
     ? 'Дождаться открытия платёжной страницы провайдера.'
@@ -102,8 +106,13 @@ export function generateCases() {
   }
   if ($('integration').value === 'payout') return generatePayoutCases();
   const wallet = walletName();
-  return invokeWalletCases(wallet)
-    .map((item) => ({ ...item, text: item.text + ' Обязательно прикрепить подтверждение операции - чек об оплате.' }));
+  return invokeWalletCases(wallet, 'CARD_BALANCE').map((item) => ({
+    ...item,
+    // A refused payment produces no receipt: only a completed transfer does.
+    text: item.text + (item.kind === 'balance'
+      ? ' Обязательно прикрепить видео с отказом кошелька или банка и скриншотом суммы остатка карты.'
+      : ' Обязательно прикрепить подтверждение операции - чек об оплате.'),
+  }));
 }
 
 // `generateWalletCases` lives in wallet.js and is injected to keep the module

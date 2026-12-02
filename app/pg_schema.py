@@ -65,7 +65,26 @@ UPGRADE_DROP_PEOPLE_TEAM_ID = """
 ALTER TABLE slack_people DROP COLUMN IF EXISTS team_id;
 """
 
-POSTGRES_UPGRADES = (UPGRADE_ACCOUNT_IDS, UPGRADE_DROP_PEOPLE_TEAM_ID)
+# Replies arrive through the Events API (`POST /slack/events`), so no app-level
+# token and no outbound socket are needed. A database created while Socket Mode
+# existed still carries those columns; they are dropped here and never read.
+UPGRADE_DROP_SOCKET_MODE = """
+ALTER TABLE users DROP COLUMN IF EXISTS slack_app_token;
+ALTER TABLE users DROP COLUMN IF EXISTS slack_app_token_at;
+"""
+
+UPGRADE_REPLY_OWNERSHIP = """
+ALTER TABLE slack_sends ADD COLUMN IF NOT EXISTS team_id TEXT;
+UPDATE slack_sends s SET team_id=u.slack_team_id FROM users u
+WHERE s.owner_user_id=u.id AND s.team_id IS NULL AND u.slack_team_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sends_team_thread ON slack_sends(team_id,channel,thread_ts);
+ALTER TABLE slack_stream_events ADD COLUMN IF NOT EXISTS owner_user_id INTEGER REFERENCES users(id);
+UPDATE slack_stream_events e SET owner_user_id=s.owner_user_id FROM slack_sends s
+WHERE e.owner_user_id IS NULL AND s.id::text=(e.payload::jsonb->>'send_id');
+CREATE INDEX IF NOT EXISTS stream_events_owner_id ON slack_stream_events(owner_user_id,id);
+"""
+
+POSTGRES_UPGRADES = (UPGRADE_REPLY_OWNERSHIP, UPGRADE_ACCOUNT_IDS, UPGRADE_DROP_PEOPLE_TEAM_ID, UPGRADE_DROP_SOCKET_MODE)
 
 CREATE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -93,7 +112,7 @@ CREATE TABLE IF NOT EXISTS users (
 INSERT INTO users(id, auth_provider, auth_subject, display_name, created_at, updated_at)
 VALUES (1, 'local', 'local-qa', 'Local QA', '', '')
 ON CONFLICT (id) DO NOTHING;
-SELECT setval(pg_get_serial_sequence('users', 'id'), 1, true);
+SELECT setval(pg_get_serial_sequence('users', 'id'), GREATEST(1, (SELECT max(id) FROM users)), true);
 
 CREATE TABLE IF NOT EXISTS tasks (
     id SERIAL PRIMARY KEY,
@@ -215,6 +234,13 @@ CREATE TABLE IF NOT EXISTS slack_replies (
 );
 CREATE INDEX IF NOT EXISTS replies_send ON slack_replies(send_id);
 CREATE INDEX IF NOT EXISTS replies_thread ON slack_replies(channel, thread_ts);
+
+CREATE TABLE IF NOT EXISTS slack_reply_reads (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    reply_id INTEGER NOT NULL REFERENCES slack_replies(id) ON DELETE CASCADE,
+    read_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, reply_id)
+);
 
 CREATE TABLE IF NOT EXISTS slack_events (
     event_id TEXT PRIMARY KEY,

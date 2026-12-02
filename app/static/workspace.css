@@ -47,7 +47,7 @@
 .slack-replies-head button[data-state=unread]{background:#e8912d;border-color:#e8912d;color:#fff}
 .slack-replies-head button[data-state=unread]:hover{background:#d97f1d;border-color:#d97f1d}
 /* The unread thread itself carries the accent, not just its badge. */
-.case[data-replies="new"] .slack-replies{border-left-color:#e8912d;background:#fff8ef}
+.slack-replies[data-replies="new"]{border-left-color:#e8912d;background:#fff8ef}
 /* Long send histories must not push the case itself away: newest first, scroll. */
 .slack-history .sends{max-height:150px;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:2px}
 .slack-history .sends p{margin:0;padding:3px 0;line-height:1.45}
@@ -107,3 +107,4 @@ details > summary button{position:absolute;right:0;top:50%;transform:translateY(
 .case-long pre{max-height:550px;overflow:auto;margin:6px 0;resize:vertical;min-height:80px}
 .case-long label textarea{min-height:44px}
 .preserve-white-space{white-space:pre-wrap}
+.slack-replies p[data-replies="new"]{border-left:3px solid #e8912d;padding-left:7px;background:#fff0d5}
