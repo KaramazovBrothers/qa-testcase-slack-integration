@@ -190,18 +190,21 @@ const buttons=el('div',undefined,'row');
 const picker=el('input');picker.type='file';picker.accept='image/png,image/jpeg,image/gif,image/webp';
 picker.hidden=true;picker.setAttribute('aria-label','Картинка кейса');
 const choose=button(record.image_source==='case'?'Заменить картинку кейса':'Своя картинка для кейса',()=>picker.click());
-// The same input serves both paths: a file dialog, or an image pasted from
-// the clipboard (Ctrl+V / ⌘V) — the usual way a screenshot is taken.
-picker.onchange=()=>{const file=picker.files&&picker.files[0];picker.value='';if(!file)return;
-action(async()=>{if(!record.id){await saveWork();const fresh=(cases||[]).find(c=>c.client_key===record.client_key);
-if(!fresh||!fresh.id)throw Error('Сначала сохраните кейс');await uploadCaseImage(fresh,file);renderCases();mark();
-notice('Картинка кейса сохранена.');}});};
-buttons.append(choose,pasteButton(picker,'Вставить картинку кейса из буфера'));
+// A picked file and a pasted picture reach the same upload, so neither path
+// depends on a file input being able to accept a File programmatically (a
+// DataTransfer cannot be assigned to `input.files` in Chromium).
+function saveCaseImage(file){action(async()=>{if(!record.id){await saveWork();const fresh=(cases||[]).find(c=>c.client_key===record.client_key);
+if(!fresh||!fresh.id)throw Error('Сначала сохраните кейс');await uploadCaseImage(fresh,file);}else{await uploadCaseImage(record,file);}renderCases();mark();
+notice('Картинка кейса сохранена.');});}
+picker.onchange=()=>{const file=picker.files&&picker.files[0];picker.value='';if(file)saveCaseImage(file);};
+buttons.append(choose,pasteButton(picker,'Вставить картинку кейса из буфера',saveCaseImage));
 if(record.image_source==='case'&&record.image_id){buttons.append(button('Вернуть картинку набора',()=>action(async()=>{if(!record.id)return;await api('/api/case-images/cases/'+record.id,'DELETE');record.image_id=null;record.image=setImage?{...setImage}:null;record.image_source=setImage?'set':null;renderCases();mark();notice('Кейс снова использует картинку набора.');}),'ghost'));}
 head.append(buttons);host.append(head);}
 /** Put an image from the clipboard into a file input's change handler. */
-function pasteButton(picker,label){return button(label,()=>pasteImage(picker,file=>{const transfer=new DataTransfer();transfer.items.add(file);
-picker.files=transfer.files;picker.dispatchEvent(new Event('change'));}),'ghost');}
+// Paste into a click handler: `clipboard.read()` needs a user gesture, and the
+// handler is also the fallback when a file input cannot take a File.
+function pasteButton(picker,label,onFile){return button(label,()=>pasteImage(picker,file=>{if(onFile)onFile(file);
+else{picker.files=(()=>{const t=new DataTransfer();t.items.add(file);return t.files;})();picker.dispatchEvent(new Event('change'));}}),'ghost');}
 async function pasteImage(host,onFile){host&&host.classList&&host.classList.add('pasting');
 try{const file=await imageFromClipboard();if(file)onFile(file);else notice('В буфере нет картинки: скопируйте скриншот или файл изображения.',true);}
 catch(e){notice(clipboardError(e),true);}finally{host&&host.classList&&host.classList.remove('pasting');}}
@@ -211,8 +214,8 @@ const items=await navigator.clipboard.read();for(const item of items){for(const 
 if(!type.startsWith('image/'))continue;const blob=await item.getType(type);
 const ext=(type.split('/')[1]||'png').replace('jpeg','jpg').replace('svg+xml','svg');
 return new File([blob],'clipboard-'+Date.now()+'.'+ext,{type});}}return null;}
-function clipboardError(e){const name=e&&e.name||'';if(name==='NotAllowedError'||/permission|denied/i.test(String(e&&e.message)))
-return 'Браузер не разрешил чтение буфера: разрешите доступ к буферу обмена для этой страницы или нажмите Ctrl+V (⌘V) в окне выбора файла.';
+function clipboardError(e){const name=e&&e.name||'';if(name==='NotAllowedError'||/permission|denied|not focused|focus/i.test(String(e&&e.message)))
+return 'Браузер не отдал буфер обмена: кликните по странице (окно должно быть в фокусе) и нажмите кнопку ещё раз, либо скопируйте скриншот в буфер заново.';
 if(e&&e.message==='unsupported')return 'Браузер не умеет читать буфер обмена в один клик: нажмите в поле выбора файла и вставьте картинку через Ctrl+V (⌘V).';
 return 'Не удалось прочитать буфер обмена: '+(e&&e.message||e);}
 async function uploadCaseImage(record,file){const body=new FormData();body.append('file',file,file.name);const r=await fetch('/api/case-images/cases/'+record.id,{method:'POST',body});const data=await r.json().catch(()=>null);if(!r.ok)throw Error(data&&typeof data.detail==='string'?data.detail:'Не удалось загрузить картинку');record.image_id=data.id;record.image={id:data.id,filename:data.filename,media_type:data.media_type,size_bytes:data.size_bytes,updated_at:data.updated_at,is_default:false};record.image_source='case';}
