@@ -305,8 +305,11 @@ test('the app shell gets the underpayment and WebView the overpayment', () => {
     assert.match(native, /недоплата/, `${license}: native must be underpayment`);
     assert.match(webview, /переплата/, `${license}: WebView must be overpayment`);
   }
-  // Zazino has no WebView build: the app shell (PWA) keeps the underpayment.
-  assert.match(titlesFor('zazino').find((title) => title.startsWith('PWA приложение')), /недоплата/);
+  // Zazino has no WebView build: the native app gets the underpayment and the
+  // PWA shell the overpayment.
+  const zazino = titlesFor('zazino');
+  assert.match(zazino.find((title) => title.startsWith('Нативное приложение')), /недоплата/);
+  assert.match(zazino.find((title) => title.startsWith('PWA приложение')), /переплата/);
   // A licence without app shells falls back to browsers: one over, one under.
   const plain = titlesFor('kz');
   assert.ok(plain.some((title) => title.includes('переплата')), 'over case expected');

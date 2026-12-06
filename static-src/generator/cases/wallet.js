@@ -1,6 +1,6 @@
 import { $, checked, val } from '../store.js';
 import { licenseApps } from './licenses.js';
-import { currentRegion, isDesktop, platformList, PLATFORM_NATIVE, PLATFORM_WEBVIEW } from './platforms.js';
+import { currentRegion, isDesktop, platformList, PLATFORM_NATIVE, PLATFORM_PWA, PLATFORM_WEBVIEW } from './platforms.js';
 import { baseSteps, header } from './generate.js';
 import { paymentTitleFeatures } from '../translations/translations.js';
 
@@ -228,12 +228,19 @@ export function generateWalletCases(wallet) {
   // gets -1%, the next free platform gets -15%. A platform that already has a
   // regular case keeps it - an ordinary flow is mandatory - so the second
   // underpayment goes to a platform that has no case yet; only when none is
-  // left does it become an extra case on the first browser.
+  // left does it become an extra case on the first browser. It never reuses
+  // the platform that already carries the -1% case: that would duplicate the
+  // same scenario on one platform instead of widening coverage.
   function addSecondUnderpayment(usd) {
     const sums = underpaidSums(val(usd ? 'usdUnderRequest' : 'underRequest', usd ? 'USD_UNDER_REQUEST_AMOUNT' : 'UNDER_REQUEST_AMOUNT'));
     if (!sums) return;
-    const free = browsers.find((platform) => !used.has(platform));
-    add(free || browsers[0], 'under', usd, sums[1], '(-15%)');
+    const hasUnder = (platform) => cases.some((item) => item.platform === platform
+      && (item.kind === 'under' || item.kind === 'over'));
+    const platform = browsers.find((item) => !used.has(item))
+      || browsers.find((item) => !hasUnder(item))
+      || browsers.find((item) => !cases.some((entry) => entry.platform === item && entry.kind === 'under'))
+      || browsers[0];
+    add(platform, 'under', usd, sums[1], '(-15%)');
   }
 
   if (wallet) {
@@ -255,28 +262,37 @@ export function generateWalletCases(wallet) {
   } else {
     add(browsers[0], 'regular');
     const apps = licenseApps();
-    const appPlatform = apps.pwa ? 'PWA приложение' : apps.native ? PLATFORM_NATIVE : null;
     // Amount-change scenarios: the browser fallback keeps the legacy order
-    // (over, then under); the app shell gets the underpayment and WebView the
+    // (over, then under); the native app shell gets the underpayment and the
+    // WebView (or the PWA shell, for licences without a WebView) the
     // overpayment - the opposite of the earlier matrix, as testers asked.
-    if (change && !appPlatform) add(browsers[0], 'over', com);
-    else if (change) add(appPlatform, 'under', com);
-    else if (com) add(appPlatform || browsers[0], 'regular', true);
-    if (full) {
-      if (appPlatform && !used.has(appPlatform)) add(appPlatform, 'regular');
-      if (apps.native && !used.has(PLATFORM_NATIVE)) add(PLATFORM_NATIVE, 'regular');
-      if (apps.webview) add(PLATFORM_WEBVIEW, change ? 'over' : 'regular');
-      else if (change) add(browsers[0], 'under');
-      const scenarios = [];
-      if (checked('timer')) scenarios.push('expiry');
-      if (checked('cancel')) scenarios.push('before', 'after');
-      scenarios.forEach((kind) => {
-        // Reserve desktop QR coverage for an ordinary payment to exercise scanning.
-        const candidates = browsers.filter((platform) => !qr || !isDesktop(platform));
-        add(candidates.find((platform) => !used.has(platform)) || candidates[0], kind);
-      });
-      browsers.forEach((platform) => { if (!used.has(platform)) add(platform, 'regular'); });
+    const shells = {};
+    if (apps.native) shells[PLATFORM_NATIVE] = 'regular';
+    if (apps.pwa) shells[PLATFORM_PWA] = 'regular';
+    if (apps.webview) shells[PLATFORM_WEBVIEW] = 'regular';
+    const shellsInOrder = Object.keys(shells);
+    const underPlatform = apps.native ? PLATFORM_NATIVE : apps.pwa ? PLATFORM_PWA : null;
+    const overPlatform = apps.webview ? PLATFORM_WEBVIEW : apps.pwa ? PLATFORM_PWA : null;
+    if (change && !underPlatform) add(browsers[0], 'over', com);
+    else if (change) shells[underPlatform] = 'under';
+    else if (com) add(underPlatform || browsers[0], 'regular', true);
+    if (change && overPlatform && overPlatform !== underPlatform) {
+      // The overpayment takes the other app shell; with only one shell the
+      // first browser carries it, so WebView/PWA still gets an ordinary flow.
+      if (shells[overPlatform]) shells[overPlatform] = 'over';
+      else add(browsers[0], 'over', com);
     }
+
+    const scenarios = [];
+    if (checked('timer')) scenarios.push('expiry');
+    if (checked('cancel')) scenarios.push('before', 'after');
+    scenarios.forEach((kind) => {
+      // Reserve desktop QR coverage for an ordinary payment to exercise scanning.
+      const candidates = browsers.filter((platform) => !qr || !isDesktop(platform));
+      add(candidates.find((platform) => !used.has(platform)) || candidates[0], kind);
+    });
+    browsers.forEach((platform) => { if (!used.has(platform)) add(platform, 'regular'); });
+    shellsInOrder.forEach((platform) => add(platform, shells[platform]));
   }
 
   if (change) addSecondUnderpayment(com && !wallet);
