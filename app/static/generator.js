@@ -911,6 +911,28 @@ function textarea({ className, rows = 3, maxLength, placeholder, style }) {
   return node;
 }
 
+/** The per-case checkbox that marks a case for a selective Slack send. */
+function markCheckbox(index) {
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.className = 'case-mark';
+  input.setAttribute('aria-label', 'Отметить кейс ' + index);
+  const label = element('label', { className: 'check case-mark-label' });
+  label.append(input, document.createTextNode(' Отметить'));
+  return label;
+}
+
+/** Marked cases as plain records, in the order they were generated. */
+function markedCases() {
+  return markedCards().map(readCase);
+}
+
+/** The marked cards, in generation order, for the workspace send hook. */
+function markedCards() {
+  return [...$('output').querySelectorAll('.case')]
+    .filter((card) => card.querySelector('.case-mark')?.checked);
+}
+
 /** Render the generated cases into the output container. */
 function renderCases(cases) {
   const output = $('output');
@@ -995,7 +1017,8 @@ function renderCases(cases) {
     copyButton.addEventListener('click', () => copyText(caseCopyText(card), status, card));
     slackButton.addEventListener('click', () => sendSingleCase(card, status));
 
-    head.append(heading, editButton, copyButton, slackButton);
+    const mark = markCheckbox(index + 1);
+    head.append(mark, heading, editButton, copyButton, slackButton);
     card.append(head, status, requestLabel, body, commentLabel);
     output.appendChild(card);
   });
@@ -1248,6 +1271,38 @@ async function sendCasesToSlack(skipFirst = false) {
     $('message').textContent = translate('Нет кейсов для отправки после первого.');
     return;
   }
+  await postCases(cases);
+}
+
+/**
+ * Send only the cases marked with their checkbox.
+ *
+ * The workspace (the page the generator is embedded in) owns the tags and the
+ * stored case ids, so there the send is delegated to its own `send` with the
+ * marked case keys. Standalone, the generator posts the marked cases directly.
+ */
+async function sendMarkedCases() {
+  const marked = markedCases();
+  if (!marked.length) {
+    $('message').textContent = translate('Отметьте хотя бы один кейс.');
+    return;
+  }
+  const nodes = markedCards();
+  const hook = state.workspaceHooks?.onSendMarked;
+  if (hook) {
+    const keys = nodes.map((node) => node.dataset.caseKey).filter(Boolean);
+    if (keys.length !== nodes.length) {
+      $('message').textContent = translate('Сохраните кейсы и повторите отправку.');
+      return;
+    }
+    hook(keys);
+    return;
+  }
+  await postCases(marked);
+}
+
+/** POST a list of cases to the channel configured for the region. */
+async function postCases(cases) {
   $('message').textContent = translate('Отправляем кейсы в Slack...');
   try {
     const response = await fetch('/slack/send-cases', {
@@ -1349,6 +1404,7 @@ function bindEvents() {
 
   $('sendSlack').addEventListener('click', () => sendCasesToSlack());
   $('sendSlackExceptFirst').addEventListener('click', () => sendCasesToSlack(true));
+  $('sendSlackMarked').addEventListener('click', () => sendMarkedCases());
   $('copyAll').addEventListener('click', copyAllCases);
 
   // Any form change invalidates generated output until the next generation.
@@ -1400,7 +1456,7 @@ function installWorkspaceApi() {
     configure(hooks) {
       state.workspaceHooks = hooks;
       state.root.querySelector('.standalone-account-save').hidden = true;
-      ['output', 'copyAll', 'sendSlack', 'sendSlackExceptFirst'].forEach((id) => {
+      ['output', 'copyAll', 'sendSlack', 'sendSlackExceptFirst', 'sendSlackMarked'].forEach((id) => {
         const node = state.root.querySelector(`[data-id="${id}"]`);
         if (node) node.hidden = true;
       });

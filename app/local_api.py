@@ -187,6 +187,29 @@ def attach_replies(db, cases):
 
     for case in cases:
         case['slack_replies'] = replies_for_case(db, case['id'])
+    attach_reply_authors(db, [r for case in cases for r in case['slack_replies']])
+
+
+def attach_reply_authors(db, replies):
+    """Name the author of each reply, like the Slack panel does.
+
+    A reply only records the member id. The shared directory already holds the
+    display names that the "people for tags" panel uses, so the reply borrows
+    the same name instead of showing `U07M5PF0VCN`. A name Slack reported with
+    the message itself wins over the directory: it is what the channel showed.
+    """
+    if not replies:
+        return
+    authors = sorted({reply.get('author_id') for reply in replies if reply.get('author_id')})
+    if not authors:
+        return
+    placeholders = ','.join('?' for _ in authors)
+    names = {row['slack_user_id']: row['name'] for row in db.execute(
+        f"SELECT slack_user_id, name FROM slack_people WHERE slack_user_id IN ({placeholders})"
+        f" AND coalesce(name,'') <> ''", (tuple(authors)))}
+    for reply in replies:
+        name = (reply.get('author_name') or '').strip() or names.get(reply.get('author_id')) or ''
+        reply['author_name'] = name
 
 
 def get_set(db, task_id, set_id, user_id=storage.LOCAL_USER_ID):
@@ -216,6 +239,11 @@ class ReplyReadInput(Model):
     read: StrictBool = True
 
 
+class TaskReplyReadInput(Model):
+    """Read state for a whole ticket: no id list, every reply is in scope."""
+    read: StrictBool = True
+
+
 @router.post('/{task_id}/sets/{set_id}/cases/{case_id}/reply-read')
 def update_reply_read(task_id: int, set_id: int, case_id: int, payload: ReplyReadInput,
                       user_id: CurrentUserId = storage.LOCAL_USER_ID):
@@ -242,7 +270,47 @@ def update_reply_read(task_id: int, set_id: int, case_id: int, payload: ReplyRea
         for send_id in {r['send_id'] for r in selected}:
             slack_stream.file_event({'type': 'read-state', 'send_id': send_id,
                                      'event_id': str(uuid4())}, db=db)
-        return slack_events.replies_for_case(db, case_id)
+        replies = slack_events.replies_for_case(db, case_id)
+        attach_reply_authors(db, replies)
+        return replies
+
+
+@router.post('/{task_id}/replies/read-state')
+def update_task_reply_read(task_id: int, payload: TaskReplyReadInput,
+                           user_id: CurrentUserId = storage.LOCAL_USER_ID):
+    """Mark every reply of one ticket read or unread in a single action.
+
+    A tester who finishes a ticket wants one button, not a button per thread.
+    Only the replies of this owner's tasks change: another workspace member
+    keeps their own unread marks.
+    """
+    from app import slack_events, slack_stream
+    from uuid import uuid4
+    with storage.connection() as db:
+        require_task(db, task_id, user_id)
+        db.execute('SELECT id FROM users WHERE id=? FOR UPDATE', (user_id,)).fetchone()
+        rows = db.execute(
+            """SELECT r.id AS reply_id, r.send_id AS send_id
+               FROM slack_replies r
+               JOIN slack_send_cases link ON link.send_id=r.send_id
+               JOIN test_cases c ON c.id=link.case_id
+               JOIN case_sets s ON s.id=c.set_id
+               WHERE s.task_id=? ORDER BY r.id""",
+            (task_id,),
+        ).fetchall()
+        timestamp = now()
+        for reply in rows:
+            if payload.read:
+                db.execute("""INSERT INTO slack_reply_reads(user_id,reply_id,read_at)
+                              VALUES(?,?,?) ON CONFLICT DO NOTHING""",
+                           (user_id, reply['reply_id'], timestamp))
+            else:
+                db.execute('DELETE FROM slack_reply_reads WHERE user_id=? AND reply_id=?',
+                           (user_id, reply['reply_id']))
+        for send_id in {reply['send_id'] for reply in rows}:
+            slack_stream.file_event({'type': 'read-state', 'send_id': send_id,
+                                     'event_id': str(uuid4())}, db=db)
+        return {'read': payload.read, 'replies': len(rows)}
 
 
 @router.get('/slack-sends')
@@ -483,7 +551,9 @@ def read_slack_replies(task_id: int, set_id: int, case_id: int, user_id: Current
         require_task(db,task_id,user_id)
         require(db,'case_sets',set_id,'AND task_id=?',(task_id,))
         require(db,'test_cases',case_id,'AND set_id=?',(set_id,))
-        return replies_for_case(db, case_id)
+        replies = replies_for_case(db, case_id)
+        attach_reply_authors(db, replies)
+        return replies
 
 
 @router.get('/{task_id}/sets/{set_id}/stream')

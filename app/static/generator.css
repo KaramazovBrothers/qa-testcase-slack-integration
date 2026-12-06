@@ -10,6 +10,8 @@
 .dg14 details>summary:hover{background:#e1edfd!important}
 .dg14 details>summary:focus-visible{outline:3px solid #90b9fa!important;outline-offset:2px}
 .dg14 .case-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:12px}.dg14 .case-head h3{margin:0!important;flex:1}.dg14 .case-head button{flex-shrink:0;padding:8px 12px!important;font-size:12px!important}
+.dg14 .case-mark-label{flex:0 0 auto;display:flex;align-items:center;gap:6px;margin:0;font-size:12px;white-space:nowrap;cursor:pointer}
+.dg14 .case-mark-label .case-mark{width:16px;height:16px;margin:0;cursor:pointer}
 .dg14 .case-copy-status{font-size:12px;color:#315783;margin:6px 0;min-height:0}.dg14 .manual-copy{display:block;width:100%;min-height:150px;margin:12px 0;font:13px/1.5 monospace}
 @media(max-width:600px){.dg14 .case-head{flex-direction:column;gap:8px}}
 .dg14 .wallet-settings{margin-top:18px;padding-top:18px;border-top:1px solid var(--border)}

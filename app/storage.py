@@ -52,15 +52,18 @@ def _pool(url: str):
 
 @contextmanager
 def connection():
-    """One PostgreSQL connection with the application's SQL contract."""
+    """One PostgreSQL connection with the application's SQL contract.
+
+    The connection is borrowed with `with pool.connection()`, so a SQL error
+    that escapes the block still returns it to the pool with the transaction
+    rolled back. A bare `getconn`/`putconn` pair leaks the connection whenever
+    an exception skips the `putconn` call: the pool then hands out a connection
+    the server already closed, and every request fails with `Failed to fetch`.
+    """
     pool = _pool(_database_url())
-    raw = pool.getconn()
-    wrapped = _wrap(raw)
-    try:
+    with pool.connection() as raw:
         with raw:  # commits on clean exit, rolls back on an exception
-            yield wrapped
-    finally:
-        pool.putconn(raw)
+            yield _wrap(raw)
 
 
 def _wrap(raw):

@@ -201,6 +201,41 @@ class EventsEndpointTests(EngineTestCase):
             'subtype')
         self.assertEqual(self.replies(), [])
 
+    def test_a_shared_picture_is_stored_as_an_image_reply(self):
+        payload = self.message_event(
+            text='', subtype='file_share', event_id='Ev-image',
+            files=[{'id': 'F1', 'mimetype': 'image/png', 'name': 'screen.png', 'filetype': 'png'}])
+        self.assertEqual(self.post_event(payload).json()['status'], 'stored')
+        replies = self.replies()
+        self.assertEqual(len(replies), 1)
+        stored = replies[0]
+        self.assertEqual(stored['text'], '')
+        self.assertEqual([item['kind'] for item in json.loads(stored['attachments'])], ['image'])
+
+    def test_a_shared_clip_is_stored_as_a_video_reply(self):
+        payload = self.message_event(
+            text='', subtype='file_share', event_id='Ev-video',
+            files=[{'id': 'F2', 'mimetype': 'video/mp4', 'name': 'flow.mp4'}])
+        self.assertEqual(self.post_event(payload).json()['status'], 'stored')
+        replies = self.replies()
+        self.assertEqual(len(replies), 1)
+        self.assertEqual([item['kind'] for item in json.loads(replies[0]['attachments'])], ['video'])
+
+    def test_the_slack_filetype_names_the_attachment_without_a_mimetype(self):
+        payload = self.message_event(
+            text='', subtype='file_share', event_id='Ev-filetype',
+            files=[{'id': 'F3', 'filetype': 'webp', 'name': 'shot'}, {'id': 'F4', 'filetype': 'mov'}])
+        self.assertEqual(self.post_event(payload).json()['status'], 'stored')
+        kinds = [item['kind'] for item in json.loads(self.replies()[0]['attachments'])]
+        self.assertEqual(kinds, ['image', 'video'])
+
+    def test_a_text_reply_does_not_gain_attachment_labels(self):
+        payload = self.message_event(event_id='Ev-text', files=[{'mimetype': 'image/png'}])
+        self.assertEqual(self.post_event(payload).json()['status'], 'stored')
+        stored = self.replies()[0]
+        self.assertEqual(stored['text'], 'Оплата прошла')
+        self.assertEqual(json.loads(stored['attachments']), [])
+
     def test_root_message_without_thread_ts_is_ignored(self):
         payload = self.message_event()
         payload['event'].pop('thread_ts')
@@ -246,6 +281,62 @@ class EventsEndpointTests(EngineTestCase):
             'x-slack-signature': signature(SECRET, timestamp, body),
         })
         self.assertEqual(response.status_code, 200)
+
+    def test_the_reply_author_gets_the_directory_name(self):
+        # The thread shows a member id by default; the shared Slack directory
+        # already knows the human name used by the "people for tags" panel.
+        from app import slack_people
+        slack_people.remember('U_REAL', 'Елена Портнова', from_slack=False)
+        self.assertEqual(self.post_event(self.message_event()).json()['status'], 'stored')
+        self.assertEqual(self.replies()[0]['author_name'], 'Елена Портнова')
+
+    def test_a_name_reported_by_slack_wins_over_the_directory(self):
+        from app import slack_people
+        slack_people.remember('U_REAL', 'Старое имя', from_slack=False)
+        payload = self.message_event(event_id='Ev-name')
+        payload['event']['author_name'] = 'Имя из Slack'
+        self.assertEqual(self.post_event(payload).json()['status'], 'stored')
+        self.assertEqual(self.replies()[0]['author_name'], 'Имя из Slack')
+
+    def test_an_unknown_author_keeps_the_member_id(self):
+        self.assertEqual(self.post_event(self.message_event()).json()['status'], 'stored')
+        reply = self.replies()[0]
+        self.assertEqual(reply['author_name'], '')
+        self.assertEqual(reply['author_id'], 'U_REAL')
+
+    def test_marking_every_reply_read_covers_the_whole_ticket(self):
+        for ts in ('1700000100.000100', '1700000100.000200'):
+            payload = self.message_event(ts=ts, event_id='Ev-' + ts, text='ответ ' + ts)
+            self.assertEqual(self.post_event(payload).json()['status'], 'stored')
+        self.assertTrue(all(r['unread'] for r in self.replies()))
+
+        response = self.client.post(f"/api/tasks/{self.task['id']}/replies/read-state",
+                                    json={'read': True})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'read': True, 'replies': 2})
+        self.assertFalse(any(r['unread'] for r in self.replies()))
+
+        response = self.client.post(f"/api/tasks/{self.task['id']}/replies/read-state",
+                                    json={'read': False})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(all(r['unread'] for r in self.replies()))
+
+    def test_marking_a_ticket_read_leaves_other_tickets_alone(self):
+        other_task = self.client.post('/api/tasks', json={'jira_id': 'QA-99', 'title': 'Other'}).json()
+        other_path = f"/api/tasks/{other_task['id']}/sets"
+        second = self.client.post(other_path, json={
+            'name': 'Run 3', 'settings': {}, 'region': 'TR', 'mention_users': [],
+            'cases': [{'title': 'C', 'text': 'Body C', 'comment': '', 'request_text': ''}],
+        }).json()
+        self.assertEqual(self.post_event(self.message_event()).json()['status'], 'stored')
+
+        response = self.client.post(f"/api/tasks/{self.task['id']}/replies/read-state",
+                                    json={'read': True})
+        self.assertEqual(response.json()['replies'], 1)
+        other_replies = self.client.get(
+            f"{other_path}/{second['id']}/cases/{second['cases'][0]['id']}/slack-replies").json()
+        self.assertEqual(other_replies, [])
+        self.assertFalse(self.replies()[0]['unread'])
 
     def test_replies_are_scoped_to_their_case(self):
         # A second *task* is needed: one task owns exactly one editable set, so

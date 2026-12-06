@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
 const src=fs.readFileSync(new URL('../../app/static/workspace.js',import.meta.url),'utf8');
-const replyCode=src.slice(src.indexOf('function renderReplies('),src.indexOf('/**\n * Header of a manually added case'));
+const replyCode=src.slice(src.indexOf('function replyText('),src.indexOf('/**\n * Header of a manually added case'));
 const adoptCode=src.slice(src.indexOf('function adoptSet('),src.indexOf('async function listSets('));
 const listCode=src.slice(src.indexOf('async function listTasks('),src.indexOf('function adoptSet('));
 function fixture(){
@@ -54,4 +54,35 @@ test('read server state removes all highlights on redraw',()=>{
   const f=fixture();f.ctx.saved=structuredClone(snapshot);f.run('adoptSet(saved)');
   f.run('saved.cases[0].slack_replies.forEach(r=>r.unread=false);adoptSet(saved)');
   assert.equal(f.doc.querySelectorAll('[data-replies="new"]').length,0);
+});
+test('a reply that only shared a picture is labelled as an image',()=>{
+  const f=fixture();
+  f.ctx.saved={id:2,task_id:7,cases:[{id:36,title:'Case',slack_replies:[
+    {id:1,channel:'C',thread_ts:'1',ts:'2',text:'',unread:false,
+     attachments:[{kind:'image',name:'shot.png'}]}]}]};
+  f.run('adoptSet(saved)');
+  assert.equal(f.doc.querySelector('.slack-replies p span').textContent,'изображение');
+});
+test('a reply that only shared a clip is labelled as video',()=>{
+  const f=fixture();
+  f.ctx.saved={id:2,task_id:7,cases:[{id:36,title:'Case',slack_replies:[
+    {id:1,channel:'C',thread_ts:'1',ts:'2',text:'',unread:false,
+     attachments:'[{"kind":"video","name":"flow.mp4"}]'}]}]};
+  f.run('adoptSet(saved)');
+  assert.equal(f.doc.querySelector('.slack-replies p span').textContent,'видео');
+});
+test('a reply with text keeps the text and names the attachment after it',()=>{
+  const f=fixture();
+  f.ctx.saved={id:2,task_id:7,cases:[{id:36,title:'Case',slack_replies:[
+    {id:1,channel:'C',thread_ts:'1',ts:'2',text:'Смотри скрин',unread:false,
+     attachments:[{kind:'image'},{kind:'video'}]}]}]};
+  f.run('adoptSet(saved)');
+  assert.equal(f.doc.querySelector('.slack-replies p span').textContent,'Смотри скрин изображение, видео');
+});
+test('a reply without files keeps the previous placeholder',()=>{
+  const f=fixture();
+  f.ctx.saved={id:2,task_id:7,cases:[{id:36,title:'Case',slack_replies:[
+    {id:1,channel:'C',thread_ts:'1',ts:'2',text:'',unread:false}]}]};
+  f.run('adoptSet(saved)');
+  assert.equal(f.doc.querySelector('.slack-replies p span').textContent,'(без текста)');
 });

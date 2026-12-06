@@ -84,7 +84,14 @@ WHERE e.owner_user_id IS NULL AND s.id::text=(e.payload::jsonb->>'send_id');
 CREATE INDEX IF NOT EXISTS stream_events_owner_id ON slack_stream_events(owner_user_id,id);
 """
 
-POSTGRES_UPGRADES = (UPGRADE_REPLY_OWNERSHIP, UPGRADE_ACCOUNT_IDS, UPGRADE_DROP_PEOPLE_TEAM_ID, UPGRADE_DROP_SOCKET_MODE)
+UPGRADE_REPLY_ATTACHMENTS = """
+-- A reply may carry pictures or video shared from Slack. The kind of file is
+-- kept on the reply so the UI can show "изображение"/"видео" without holding
+-- the file itself. Databases created before this change lack the column.
+ALTER TABLE slack_replies ADD COLUMN IF NOT EXISTS attachments TEXT NOT NULL DEFAULT '[]';
+"""
+
+POSTGRES_UPGRADES = (UPGRADE_REPLY_OWNERSHIP, UPGRADE_ACCOUNT_IDS, UPGRADE_DROP_PEOPLE_TEAM_ID, UPGRADE_DROP_SOCKET_MODE, UPGRADE_REPLY_ATTACHMENTS)
 
 CREATE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -229,6 +236,7 @@ CREATE TABLE IF NOT EXISTS slack_replies (
     author_id TEXT,
     author_name TEXT,
     text TEXT NOT NULL DEFAULT '',
+    attachments TEXT NOT NULL DEFAULT '[]',
     received_at TEXT NOT NULL,
     UNIQUE (send_id, ts)
 );

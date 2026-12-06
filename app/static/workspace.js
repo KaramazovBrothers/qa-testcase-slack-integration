@@ -2,6 +2,9 @@
 const $=id=>document.getElementById(id), statuses=['Not tested','Passed','Failed','Blocked','Skipped'];
 const uuid=()=>crypto.randomUUID();
 let task=null,currentSet=null,cases=null,accounts=[],draftKey=uuid(),generationKey=null,baseline='',gen,busy=false,searchRevision=0,deletedAccountIds=[],removedSends={},foldedCases={};
+// Cases ticked in the workspace for a selective Slack send. Keyed by
+// client_key, so a redraw or a save keeps the marks of the current set.
+let selectedCases=new Set();
 // Unsaved work is kept per task for this session only. Saving stays an
 // explicit act: switching tasks parks the draft, it does not write to the DB.
 const drafts=new Map();const DRAFT_LIMIT=20;
@@ -36,6 +39,8 @@ async function listTasks(){const revision=++searchRevision,items=await api('/api
 const count=Number(item.unread_count)||0;if(count){b.dataset.replies='new';b.append(el('span',count>1?`+${count}`:'новый ответ','replies-dot'));}
 $('tasks').append(b);}}function adoptSet(value){
 currentSet=value;setImage=value?.default_image||null;generationKey=value?.generation_key||null;removedSends={};
+// Marked cases belong to the set that was on screen; another set starts clean.
+selectedCases=new Set();
 cases=value?value.cases.map(c=>({...c,client_key:c.client_key||uuid()})):null;
 linkAccounts();renderMentions();renderCaseShots();renderCases();restoreCaseReplies();startReplyStream();
 loadMentions().catch(()=>{});}
@@ -108,7 +113,7 @@ function scheduleMentions(){clearTimeout(mentionTimer);mentionTimer=setTimeout((
 // A region that already has its people loaded needs no request; anything else
 // (empty, or a different region than the one on screen) does.
 function syncMentions({force=false}={}){const region=mentionRegionNow();if(!force&&region&&directory[region]){renderMentions();return Promise.resolve();}return loadMentions().catch(()=>{});}
-function generated(_,values){const defaults=importAccounts();generationKey=uuid();cases=values.map(c=>{const a=defaults[c.account_kind];const record={...c,client_key:uuid(),status:'Not tested',qa_comment:'',bug_links:[],test_account_id:a?.id||null};applyAccount(record,a);return record;});renderAccounts();renderCases();mark();
+function generated(_,values){const defaults=importAccounts();generationKey=uuid();selectedCases=new Set();cases=values.map(c=>{const a=defaults[c.account_kind];const record={...c,client_key:uuid(),status:'Not tested',qa_comment:'',bug_links:[],test_account_id:a?.id||null};applyAccount(record,a);return record;});renderAccounts();renderCases();mark();
 // New cases belong to the region the generator is showing right now.
 syncMentions();}
 function renderAccounts(){ gen.setAccountOptions(accounts);if($('accounts').children.length||accounts.length)renderCasePickers();$('accounts').replaceChildren();for(const account of accounts){const row=el('div',undefined,'account-row');for(const [key,label,type] of [['name','Имя','text'],['account_id','ID аккаунта','text'],['login','Логин','text'],['password','Пароль','text']]){const [l,i]=field(label,account[key],type);i.maxLength=key==='name'?200:4000;i.oninput=()=>{const previous={...account};account[key]=i.value;gen.syncAccount(previous,account);gen.setAccountOptions(accounts);for(const c of cases||[])if(c.test_account_id===account.id)applyAccount(c,account);renderCases();mark();};row.append(l);}row.append(button('Удалить юзера',()=>{if(!confirm('Точно удалить пользователя из общего списка региона? Назначения во всех задачах региона будут сняты, сам текст старых кейсов останется.'))return;deletedAccountIds.push(account.id);accounts=accounts.filter(a=>a.id!==account.id);
@@ -173,14 +178,18 @@ $('pickSetImage').onclick=()=>pick.click();
 const paste=$('pasteSetImage');if(paste)paste.onclick=()=>pasteImage($('setImageInfo'),file=>action(()=>uploadSetImage(file)));
 $('applyImageToAll').onchange=e=>{applyImageToAll=e.target.checked;mark();};}}
 function renderCounts(){$('counts').replaceChildren(...statuses.map(s=>el('span',`${s}: ${(cases||[]).filter(c=>c.status===s).length}`)));}
-function renderCases(){ $('cases').replaceChildren();renderCounts();$('sendSet').disabled=!cases?.length;$('setInfo').textContent=currentSet?`Сохранённый набор · ${date(currentSet.created_at)}. Изменения применяются кнопкой «Сохранить».`:'Изменения кейсов сохраняются кнопкой «Сохранить».';for(const record of cases||[]){const card=el('article',undefined,'case');card.dataset.status=record.status;card.dataset.caseId=record.id||record.client_key;const heading=el('h3',record.title),body=el('pre',record.text);heading.setAttribute('aria-label','Название кейса');body.setAttribute('aria-label','Текст кейса');const [rl,request]=field('Обращение в Slack',record.request_text,'textarea'),[cl,comment]=field('Дополнительные инструкции для Slack',record.comment,'textarea');request.readOnly=comment.readOnly=true;request.maxLength=2000;comment.maxLength=20000;
+function renderCases(){ $('cases').replaceChildren();renderCounts();$('sendSet').disabled=!cases?.length;$('sendMarked').disabled=!cases?.length;$('setInfo').textContent=currentSet?`Сохранённый набор · ${date(currentSet.created_at)}. Изменения применяются кнопкой «Сохранить».`:'Изменения кейсов сохраняются кнопкой «Сохранить».';for(const record of cases||[]){const card=el('article',undefined,'case');card.dataset.status=record.status;card.dataset.caseId=record.id||record.client_key;const heading=el('h3',record.title),body=el('pre',record.text);heading.setAttribute('aria-label','Название кейса');body.setAttribute('aria-label','Текст кейса');const [rl,request]=field('Обращение в Slack',record.request_text,'textarea'),[cl,comment]=field('Дополнительные инструкции для Slack',record.comment,'textarea');request.readOnly=comment.readOnly=true;request.maxLength=2000;comment.maxLength=20000;
 const edit=button('Редактировать кейс и текст для Slack',()=>{const editing=edit.getAttribute('aria-pressed')!=='true';edit.setAttribute('aria-pressed',String(editing));edit.textContent=editing?'Готово':'Редактировать кейс и текст для Slack';heading.contentEditable=body.contentEditable=editing?'plaintext-only':'false';request.readOnly=comment.readOnly=!editing;if(editing)body.focus();});edit.setAttribute('aria-pressed','false');
 // Long cases push everything else off the screen; collapse the text, the Slack
 // request and the extra instructions, keeping the controls at hand.
 const key=String(record.id||record.client_key);
 const collapse=button('Свернуть кейс',()=>{const folded=collapse.dataset.folded!=='true';collapse.dataset.folded=String(folded);collapse.textContent=folded?'Развернуть кейс':'Свернуть кейс';foldable.hidden=folded;if(folded)foldedCases[key]=true;else delete foldedCases[key];});
 const statusSelect=el('select','','status-inline');statusSelect.setAttribute('aria-label','Статус кейса');statuses.forEach(s=>statusSelect.append(el('option',s)));statusSelect.value=record.status;statusSelect.onchange=()=>{record.status=statusSelect.value;card.dataset.status=record.status;renderCounts();applyFilter();mark();};
-const actions=el('div',undefined,'row');actions.append(statusSelect,edit,collapse,button('Удалить кейс',()=>{if(!confirm('Точно удалить кейс? Изменение применится после «Сохранить».'))return;cases=cases.filter(c=>c!==record);renderCases();mark();},'danger'),button('Отправить в Slack',()=>send([record.client_key])));
+const actions=el('div',undefined,'row');actions.append(statusSelect,edit,collapse,button('Удалить кейс',()=>{if(!confirm('Точно удалить кейс? Изменение применится после «Сохранить».'))return;cases=cases.filter(c=>c!==record);selectedCases.delete(record.client_key);renderCases();mark();},'danger'),button('Отправить в Slack',()=>send([record.client_key])));
+// A checkbox per card, next to «Добавить кейс» / «Отправить текущий набор»:
+// marking cases lets the operator send a subset to the channel.
+const markBox=el('input');markBox.type='checkbox';markBox.className='case-mark';markBox.checked=selectedCases.has(record.client_key);markBox.setAttribute('aria-label','Отметить кейс');markBox.onchange=()=>{if(markBox.checked)selectedCases.add(record.client_key);else selectedCases.delete(record.client_key);card.classList.toggle('marked',markBox.checked);renderCounts();};
+const markLabel=el('label',undefined,'check case-mark-label');markLabel.append(markBox,el('span','Отметить'));actions.append(markLabel);
 const label=el('label','Тестовый аккаунт'),select=el('select');select.setAttribute('aria-label','Тестовый аккаунт');const none=el('option','Без назначения');none.value='';select.append(none);for(const a of accounts){const o=el('option',`${a.name} · ${a.account_id||a.login||'без ID'}`);o.value=a.id;select.append(o);}select.value=record.test_account_id||'';select.onchange=()=>{const chosen=accounts.find(a=>a.id===select.value)||null;if(select.value&&!chosen){notice('Аккаунт не найден в списке региона. Обновите задачу.',true);return;}record.test_account_id=chosen?chosen.id:null;if(chosen)applyAccount(record,chosen);body.textContent=record.text;mark();};label.append(select);
 const statusLabel=el('label','Статус');statusLabel.hidden=true;
 const [ql,qa]=field('Личный комментарий',record.qa_comment,'textarea');qa.maxLength=20000;
@@ -277,6 +286,21 @@ function renderHistory(record,host){
   host.append(list);
   renderReplies(record,host);
 }
+function replyText(reply){
+  // A reply that only shared a picture or a clip has no text: the attachment
+  // itself is the answer, so the block names what was shared.
+  const raw=reply.attachments;
+  let attachments=[];
+  if(Array.isArray(raw))attachments=raw;
+  else if(typeof raw==='string'&&raw){try{attachments=JSON.parse(raw)||[];}catch(e){attachments=[];}}
+  const labels=[];
+  for(const item of attachments){
+    const label=item&&item.kind==='image'?'изображение':item&&item.kind==='video'?'видео':'';
+    if(label&&!labels.includes(label))labels.push(label);
+  }
+  if(!labels.length)return reply.text||'(без текста)';
+  return (reply.text?reply.text+' ':'')+labels.join(', ');
+}
 function renderReplies(record,host){
   const groups=new Map();
   for(const reply of record.slack_replies||[]){
@@ -297,7 +321,7 @@ function renderReplies(record,host){
     for(const reply of replies){
       const row=el('p',date(reply.received_at)+' · '+(reply.author_name||reply.author_id||'Slack')+': ');
       if(reply.unread)row.dataset.replies='new';
-      row.append(el('span',reply.text||'(без текста)'));box.append(row);
+      row.append(el('span',replyText(reply)));box.append(row);
     }
     host.append(box);
   }
@@ -323,6 +347,24 @@ async function setRepliesRead(record,ids,read){
   const set=currentSet;
   const replies=await api(`${setPath()}/cases/${record.id}/reply-read`,'POST',{reply_ids:ids,read});
   if(currentSet===set){record.slack_replies=replies;restoreCaseReplies();}
+  await refreshReplies();
+}
+/**
+ * Read/unread every reply of the open ticket in one request.
+ *
+ * The single-thread toggle acknowledges only what that thread displays. This
+ * one is ticket-wide on purpose: it is the "I am done with this ticket" action,
+ * and the server still scopes it to the owner's replies.
+ */
+async function markTaskReplies(read){
+  const owner=currentSet?.task_id??task?.id;
+  if(!owner){notice('Сначала откройте сохранённую задачу.',true);return;}
+  const total=(cases||[]).reduce((sum,record)=>sum+(record.slack_replies||[]).length,0);
+  if(!total){notice('В этой задаче нет ответов в тредах Slack.');return;}
+  const result=await api(`/api/tasks/${owner}/replies/read-state`,'POST',{read});
+  notice(read
+    ? `Отмечено прочитанным: ответов ${result.replies}.`
+    : `Отмечено непрочитанным: ответов ${result.replies}.`);
   await refreshReplies();
 }
 let replyTimer=null,replyStream=null,replyRefresh=null,replyRefreshAgain=false;
@@ -385,15 +427,26 @@ cases=[...(cases||[]),record];
 renderCases();mark();
 const cards=$('cases').children;const node=cards[cards.length-1];if(node){node.scrollIntoView({block:'center'});const heading=node.querySelector('h3');if(heading)heading.focus();}
 notice('Кейс добавлен. Текст взят из генератора; шаги и остальное заполните вручную.');}
-function send(keys){action(async()=>{await saveWork();const selected=cases.filter(c=>keys.includes(c.client_key));const mentions=mentionValues();
+function send(keys,{marked=false}={}){action(async()=>{await saveWork();const selected=cases.filter(c=>keys.includes(c.client_key));const mentions=mentionValues();
 // A second click while Slack is still posting would duplicate every case:
 // the button stays disabled for the whole request, not only the fetch.
 if(Date.now()-lastSlackSend<15000&&!confirm('Предыдущая отправка была меньше 15 секунд назад.\n\nОтправить ещё раз? Кейсы появятся в канале повторно.')){return;}
 // The one place people for tags live is the panel above. Empty means nobody
 // is notified, so ask before a case lands in the channel with no tag at all.
 if(!mentions.length&&!confirm('В «Люди для тегов в Slack» никого нет.\n\nОтправить в Slack без тегов? Кейс попадёт в канал, но никто не получит уведомление.')){notice('Отправка отменена: добавьте людей для тегов и отправьте снова.');return;}
-try{notice('Отправка в Slack…');const result=await api('/slack/send-cases','POST',{region:currentSet.region,operation:currentSet.operation,mention_users:mentions,cases:selected.map(c=>({case_ids:[c.id],title:c.title,text:c.text,comment:c.comment,request_text:c.request_text,licence:caseLicence(c),image_id:imageFor(c)?.id||null}))});lastSlackSend=Date.now();notice(`В Slack отправлено кейсов: ${result.sent}.`);}catch(e){notice(e.message+' Автоматического повтора отправки не будет. Проверьте историю перед новой отправкой.',true);}finally{await refreshHistory();}});}
-$('saveWork').onclick=$('saveCurrent').onclick=()=>action(saveWork);$('copyTask').onclick=()=>action(copyTask);$('newTask').onclick=()=>action(()=>newDraft());$('addAccount').onclick=event=>{event.preventDefault();event.stopPropagation();accounts.push({id:null,name:'Юзер '+(accounts.length+1),account_id:'',login:'',password:'',kind:'main'});renderAccounts();mark();};$('sendSet').onclick=()=>send((cases||[]).map(c=>c.client_key));$('addCase').onclick=()=>addCase();$('statusFilter').onchange=applyFilter;$('search').oninput=()=>listTasks().catch(e=>notice(e.message,true));// The sidebar filters are a preference, not task data: the browser keeps them
+try{notice('Отправка в Slack…');const result=await api('/slack/send-cases','POST',{region:currentSet.region,operation:currentSet.operation,mention_users:mentions,cases:selected.map(c=>({case_ids:[c.id],title:c.title,text:c.text,comment:c.comment,request_text:c.request_text,licence:caseLicence(c),image_id:imageFor(c)?.id||null}))});lastSlackSend=Date.now();notice(`В Slack отправлено кейсов: ${result.sent}.`);if(marked)selectedCases.clear();}catch(e){notice(e.message+' Автоматического повтора отправки не будет. Проверьте историю перед новой отправкой.',true);}finally{await refreshHistory();}});}
+$('saveWork').onclick=$('saveCurrent').onclick=()=>action(saveWork);$('copyTask').onclick=()=>action(copyTask);$('newTask').onclick=()=>action(()=>newDraft());$('addAccount').onclick=event=>{event.preventDefault();event.stopPropagation();accounts.push({id:null,name:'Юзер '+(accounts.length+1),account_id:'',login:'',password:'',kind:'main'});renderAccounts();mark();};$('sendSet').onclick=()=>send((cases||[]).map(c=>c.client_key));
+$('sendMarked').onclick=()=>action(async()=>{
+  const keys=[...selectedCases].filter(key=>(cases||[]).some(c=>c.client_key===key));
+  if(!keys.length){notice('Отметьте хотя бы один кейс галочкой «Отметить».',true);return;}
+  notice(`В Slack отправляется отмеченных кейсов: ${keys.length}.`);
+  await send(keys,{marked:true});
+});$('addCase').onclick=()=>addCase();$('statusFilter').onchange=applyFilter;
+// One button for the whole ticket: a finished ticket has no single thread to
+// click, and every case is acknowledged together.
+$('markAllRead').onclick=()=>action(()=>markTaskReplies(true));
+$('markAllUnread').onclick=()=>action(()=>markTaskReplies(false));
+$('search').oninput=()=>listTasks().catch(e=>notice(e.message,true));// The sidebar filters are a preference, not task data: the browser keeps them
 // so a reload does not silently bring finished tasks back into the list.
 function restoreOnlyActive(){try{const saved=localStorage.getItem('qahelper.onlyActive');if(saved!==null)$('onlyActive').checked=saved==='true';}catch(e){/* storage blocked */}}
 // Collapsed panels are a reading preference as well: a panel the operator shut

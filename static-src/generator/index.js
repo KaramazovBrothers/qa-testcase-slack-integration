@@ -30,7 +30,7 @@ export function installWorkspaceApi() {
     configure(hooks) {
       state.workspaceHooks = hooks;
       state.root.querySelector('.standalone-account-save').hidden = true;
-      ['output', 'copyAll', 'sendSlack', 'sendSlackExceptFirst'].forEach((id) => {
+      ['output', 'copyAll', 'sendSlack', 'sendSlackExceptFirst', 'sendSlackMarked'].forEach((id) => {
         const node = state.root.querySelector(`[data-id="${id}"]`);
         if (node) node.hidden = true;
       });

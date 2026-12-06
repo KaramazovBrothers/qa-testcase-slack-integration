@@ -1,7 +1,7 @@
 import { $, checked, state } from '../store.js';
 import { translate, localise } from '../translations/translations.js';
 import { amountInputIds, generateCases, validAmountInput } from '../cases/index.js';
-import { renderCases, caseCopyText, copyText } from '../cases/render.js';
+import { renderCases, caseCopyText, copyText, markedCases, markedCards } from '../cases/render.js';
 import { updatePayoutAmount, updateUI } from '../cases/payout.js';
 import { refreshLanguage } from './language.js';
 import { loadAccounts, setAccountOptions, bindAccountPickers, saveStandaloneAccounts, currentAccountRegion } from './accounts.js';
@@ -60,6 +60,38 @@ export async function sendCasesToSlack(skipFirst = false) {
     $('message').textContent = translate('Нет кейсов для отправки после первого.');
     return;
   }
+  await postCases(cases);
+}
+
+/**
+ * Send only the cases marked with their checkbox.
+ *
+ * The workspace (the page the generator is embedded in) owns the tags and the
+ * stored case ids, so there the send is delegated to its own `send` with the
+ * marked case keys. Standalone, the generator posts the marked cases directly.
+ */
+export async function sendMarkedCases() {
+  const marked = markedCases();
+  if (!marked.length) {
+    $('message').textContent = translate('Отметьте хотя бы один кейс.');
+    return;
+  }
+  const nodes = markedCards();
+  const hook = state.workspaceHooks?.onSendMarked;
+  if (hook) {
+    const keys = nodes.map((node) => node.dataset.caseKey).filter(Boolean);
+    if (keys.length !== nodes.length) {
+      $('message').textContent = translate('Сохраните кейсы и повторите отправку.');
+      return;
+    }
+    hook(keys);
+    return;
+  }
+  await postCases(marked);
+}
+
+/** POST a list of cases to the channel configured for the region. */
+async function postCases(cases) {
   $('message').textContent = translate('Отправляем кейсы в Slack...');
   try {
     const response = await fetch('/slack/send-cases', {
@@ -161,6 +193,7 @@ export function bindEvents() {
 
   $('sendSlack').addEventListener('click', () => sendCasesToSlack());
   $('sendSlackExceptFirst').addEventListener('click', () => sendCasesToSlack(true));
+  $('sendSlackMarked').addEventListener('click', () => sendMarkedCases());
   $('copyAll').addEventListener('click', copyAllCases);
 
   // Any form change invalidates generated output until the next generation.

@@ -47,6 +47,28 @@ function textarea({ className, rows = 3, maxLength, placeholder, style }) {
   return node;
 }
 
+/** The per-case checkbox that marks a case for a selective Slack send. */
+function markCheckbox(index) {
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.className = 'case-mark';
+  input.setAttribute('aria-label', 'Отметить кейс ' + index);
+  const label = element('label', { className: 'check case-mark-label' });
+  label.append(input, document.createTextNode(' Отметить'));
+  return label;
+}
+
+/** Marked cases as plain records, in the order they were generated. */
+export function markedCases() {
+  return markedCards().map(readCase);
+}
+
+/** The marked cards, in generation order, for the workspace send hook. */
+export function markedCards() {
+  return [...$('output').querySelectorAll('.case')]
+    .filter((card) => card.querySelector('.case-mark')?.checked);
+}
+
 /** Render the generated cases into the output container. */
 export function renderCases(cases) {
   const output = $('output');
@@ -131,7 +153,8 @@ export function renderCases(cases) {
     copyButton.addEventListener('click', () => copyText(caseCopyText(card), status, card));
     slackButton.addEventListener('click', () => sendSingleCase(card, status));
 
-    head.append(heading, editButton, copyButton, slackButton);
+    const mark = markCheckbox(index + 1);
+    head.append(mark, heading, editButton, copyButton, slackButton);
     card.append(head, status, requestLabel, body, commentLabel);
     output.appendChild(card);
   });

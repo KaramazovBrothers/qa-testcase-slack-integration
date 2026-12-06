@@ -58,6 +58,10 @@
 .slack-history button.danger{margin-left:10px;padding:4px 8px;font-size:12px}
 /* A case with unread thread replies: visible without opening the card. */
 .case[data-replies="new"]{border-left-color:#e8912d;box-shadow:0 0 0 2px rgba(232,145,45,.25)}
+/* A case ticked for a selective Slack send: the card itself says so. */
+.case.marked{border-left-color:#2363c4;background:#f7faff}
+.case .case-mark-label{display:flex;flex-direction:row;align-items:center;gap:6px;margin:0;font-size:12px;white-space:nowrap;cursor:pointer}
+.case .case-mark-label input{width:16px;height:16px;margin:0;cursor:pointer}
 .replies-badge{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:9px;background:#e8912d;color:#fff;font:600 11px/1.7 inherit;vertical-align:middle}
 /* A folded case keeps its title and controls, so the list stays scannable. */
 .case[data-folded="true"]{padding-bottom:10px}

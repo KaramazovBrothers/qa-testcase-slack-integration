@@ -21,6 +21,11 @@ SUPPORTED_EVENTS = {"message"}
 # remembered for long. Keeping a week is generous and keeps the table small.
 EVENT_LOG_TTL_SECONDS = 7 * 24 * 3600
 
+# File types a reply can carry. Slack reports pictures and clips through both a
+# mimetype and a short filetype; either one is enough to label the attachment.
+IMAGE_FILETYPES = {"png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tiff", "svg"}
+VIDEO_FILETYPES = {"mp4", "mov", "m4v", "webm", "avi", "mkv", "3gp", "mpeg", "mpg"}
+
 
 class SignatureError(ValueError):
     """Raised when a request is not provably from Slack."""
@@ -28,6 +33,34 @@ class SignatureError(ValueError):
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def attachment_kinds(files) -> list[dict]:
+    """Classify the files shared with a reply as pictures or video.
+
+    Slack reports a mimetype and a `filetype`, but pictures and clips are both
+    sometimes sent without one, so the mimetype is consulted first and the
+    Slack filetype is the fallback. Only the kind and the name are stored: the
+    UI shows a label, never the file itself.
+    """
+    kinds = []
+    for item in files or []:
+        if not isinstance(item, dict):
+            continue
+        mimetype = (item.get("mimetype") or "").lower()
+        filetype = (item.get("filetype") or "").lower()
+        if mimetype.startswith("image/") or filetype in IMAGE_FILETYPES:
+            kind = "image"
+        elif mimetype.startswith("video/") or filetype in VIDEO_FILETYPES:
+            kind = "video"
+        else:
+            continue
+        kinds.append({
+            "kind": kind,
+            "name": item.get("name") or item.get("title") or "",
+            "mimetype": item.get("mimetype") or "",
+        })
+    return kinds
 
 
 def sign(secret: str, timestamp: str, body: bytes) -> str:
@@ -142,12 +175,20 @@ def handle_event(payload: dict, *, retry_num: str | None = None) -> dict:
         if any(is_own_message(row, ts) for row in sends):
             return {'status': 'ignored', 'reason': 'own-message'}
         for row in sends:
+            text = event.get('text') or ''
+            if text:
+                attachments = []
+            else:
+                # A file-only reply carries no text. The shared picture or clip
+                # becomes the label shown in the workspace, so it is not stored
+                # as a blank answer.
+                attachments = attachment_kinds(event.get('files'))
             reply = db.execute(
                 """INSERT INTO slack_replies
-                   (send_id,event_id,channel,thread_ts,ts,author_id,text,received_at)
-                   VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(send_id,ts) DO NOTHING RETURNING id""",
+                   (send_id,event_id,channel,thread_ts,ts,author_id,author_name,text,attachments,received_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(send_id,ts) DO NOTHING RETURNING id""",
                 (row['id'], event_id, channel, thread_ts, ts, event.get('user'),
-                 event.get('text') or '', now()),
+                 event.get('author_name') or '', text, json.dumps(attachments), now()),
             ).fetchone()
             if reply is None:
                 continue
