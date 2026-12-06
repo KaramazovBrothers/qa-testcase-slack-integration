@@ -20,6 +20,7 @@ export QAHELPER_TEST_DATABASE_URL="${QAHELPER_TEST_DATABASE_URL:-postgresql:///q
 
 # Do not let a missing regression file silently reduce unittest discovery.
 for test_file in \
+  tests/test_thread_migration.py \
   tests/test_reply_ownership.py \
   tests/test_slack_events.py \
   tests/test_slack_stream.py \

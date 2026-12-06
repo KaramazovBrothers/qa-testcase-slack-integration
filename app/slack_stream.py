@@ -41,8 +41,9 @@ def file_event(event: dict, db=None) -> None:
         return
     db.execute(
         """INSERT INTO slack_stream_events(event_id,payload,created_at,owner_user_id)
-           VALUES(?,?,?,(SELECT owner_user_id FROM slack_sends WHERE id=?)) ON CONFLICT(event_id) DO NOTHING""",
-        (str(event_id), json.dumps(event, ensure_ascii=False), _now(), event.get("send_id")),
+           VALUES(?,?,?,coalesce((SELECT owner_user_id FROM slack_threads WHERE id=?),
+                                (SELECT owner_user_id FROM slack_sends WHERE id=?))) ON CONFLICT(event_id) DO NOTHING""",
+        (str(event_id), json.dumps(event, ensure_ascii=False), _now(), event.get("thread_id"), event.get("send_id")),
     )
 
 
@@ -165,12 +166,13 @@ def subscriber_count() -> int:
 
 
 def user_events(user_id: int, after: int = 0) -> list[dict]:
-    """Only events for sends owned by this authenticated user, across workers."""
+    """Only events for discussions owned by this authenticated user, across workers."""
     with storage.connection() as db:
         rows = db.execute(
             """SELECT e.id,e.payload FROM slack_stream_events e
-               JOIN slack_sends s ON s.id::text=(e.payload::jsonb->>'send_id')
-               WHERE e.owner_user_id=? AND s.owner_user_id=e.owner_user_id AND e.id>? ORDER BY e.id LIMIT 200""",
+               LEFT JOIN slack_threads t ON t.id::text=(e.payload::jsonb->>'thread_id')
+               LEFT JOIN slack_sends s ON s.id::text=(e.payload::jsonb->>'send_id')
+               WHERE e.owner_user_id=? AND coalesce(t.owner_user_id,s.owner_user_id)=e.owner_user_id AND e.id>? ORDER BY e.id LIMIT 200""",
             (user_id, after),
         ).fetchall()
     return [dict(row) for row in rows]

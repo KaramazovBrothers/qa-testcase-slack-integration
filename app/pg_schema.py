@@ -1,4 +1,4 @@
-"""Schema v13 for PostgreSQL.
+"""Base PostgreSQL schema (v13), upgraded to v14 by thread_migration.
 
 The database is created from this snapshot: one set of statements that create
 the tables, rules and the schema version row.

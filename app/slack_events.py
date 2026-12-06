@@ -121,7 +121,7 @@ def is_own_message(row, ts: str) -> bool:
         except (TypeError, ValueError):
             continue
         own.append(value)
-    return ts in own or ts == row["ts"]
+    return ts in own or ts == row['thread_ts']
 
 
 def handle_event(payload: dict, *, retry_num: str | None = None) -> dict:
@@ -137,7 +137,7 @@ def handle_event(payload: dict, *, retry_num: str | None = None) -> dict:
     event = payload.get("event") or {}
     event_type = event.get("type", "")
 
-    # Retries are legitimate deliveries. The unique (send_id, ts) constraint
+    # Retries are legitimate deliveries. The unique (thread_id, ts) constraint
     # deduplicates them, including after a crash before the first transaction committed.
     if event_type not in SUPPORTED_EVENTS:
         return {"status": "ignored", "reason": "unsupported-event"}
@@ -155,26 +155,26 @@ def handle_event(payload: dict, *, retry_num: str | None = None) -> dict:
     local_legacy = access_mode() != 'proxy' and not team
     created = []
     with storage.connection() as db:
-        sends = db.execute(
-            """SELECT * FROM slack_sends WHERE channel=? AND (thread_ts=? OR ts=?)
-               AND (team_id=? OR (? AND team_id IS NULL AND owner_user_id=?))
+        threads = db.execute(
+            """SELECT * FROM slack_threads WHERE channel=? AND thread_ts=?
+               AND (team_id=? OR (? AND team_id='' AND owner_user_id=?))
                ORDER BY owner_user_id,id""",
-            (channel, thread_ts, thread_ts, team, local_legacy, storage.LOCAL_USER_ID),
+            (channel, thread_ts, team, local_legacy, storage.LOCAL_USER_ID),
         ).fetchall()
-        if not sends:
+        if not threads:
             return {"status": "ignored", "reason": "unknown-thread"}
-        if any(is_own_message(row, ts) for row in sends):
+        if any(is_own_message(row, ts) for row in threads):
             return {"status": "ignored", "reason": "own-message"}
         # Serialise each owner's outbox writes: SSE cursors cannot skip a late
         # commit with a smaller sequence number. Lock owners in stable order.
-        for owner in sorted({row['owner_user_id'] for row in sends}):
+        for owner in sorted({row['owner_user_id'] for row in threads}):
             db.execute('SELECT id FROM users WHERE id=? FOR UPDATE', (owner,)).fetchone()
-        sends = [db.execute('SELECT * FROM slack_sends WHERE id=?', (r['id'],)).fetchone()
-                 for r in sends]
-        sends = [r for r in sends if r is not None]
-        if any(is_own_message(row, ts) for row in sends):
+        threads = [db.execute('SELECT * FROM slack_threads WHERE id=?', (r['id'],)).fetchone()
+                 for r in threads]
+        threads = [r for r in threads if r is not None]
+        if any(is_own_message(row, ts) for row in threads):
             return {'status': 'ignored', 'reason': 'own-message'}
-        for row in sends:
+        for row in threads:
             text = event.get('text') or ''
             if text:
                 attachments = []
@@ -185,17 +185,16 @@ def handle_event(payload: dict, *, retry_num: str | None = None) -> dict:
                 attachments = attachment_kinds(event.get('files'))
             reply = db.execute(
                 """INSERT INTO slack_replies
-                   (send_id,event_id,channel,thread_ts,ts,author_id,author_name,text,attachments,received_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(send_id,ts) DO NOTHING RETURNING id""",
+                   (thread_id,event_id,channel,thread_ts,ts,author_id,author_name,text,attachments,received_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(thread_id,ts) DO NOTHING RETURNING id""",
                 (row['id'], event_id, channel, thread_ts, ts, event.get('user'),
                  event.get('author_name') or '', text, json.dumps(attachments), now()),
             ).fetchone()
             if reply is None:
                 continue
-            cases = [r[0] for r in db.execute(
-                'SELECT case_id FROM slack_send_cases WHERE send_id=?', (row['id'],))]
+            cases = [row['case_id']]
             frame = {'type': 'reply', 'event_id': f"reply-{reply['id']}",
-                     'send_id': row['id'], 'case_ids': cases, 'reply_id': reply['id']}
+                     'thread_id': row['id'], 'case_ids': cases, 'reply_id': reply['id']}
             # The reply and durable notification commit together, or neither does.
             slack_stream.file_event(frame, db=db)
             created.append(row['id'])
@@ -204,7 +203,7 @@ def handle_event(payload: dict, *, retry_num: str | None = None) -> dict:
                VALUES(?,?,?,?) ON CONFLICT(event_id) DO NOTHING""",
             (event_id or f'{team}:{channel}:{ts}', event_type, now(), 'stored'),
         )
-    return ({'status': 'stored', 'send_id': created[0]} if created else
+    return ({'status': 'stored', 'thread_id': created[0]} if created else
             {'status': 'ignored', 'reason': 'duplicate-reply'})
 
 
@@ -212,10 +211,9 @@ def replies_for_case(db, case_id: int) -> list[dict]:
     """Replies attached to a case, oldest first, for the UI."""
     rows = db.execute(
         """SELECT r.*, (rr.reply_id IS NULL) AS unread FROM slack_replies r
-           JOIN slack_send_cases link ON link.send_id=r.send_id
-           JOIN slack_sends send ON send.id=r.send_id
-           LEFT JOIN slack_reply_reads rr ON rr.reply_id=r.id AND rr.user_id=send.owner_user_id
-           WHERE link.case_id=? ORDER BY r.ts,r.id""",
+           JOIN slack_threads thread ON thread.id=r.thread_id
+           LEFT JOIN slack_reply_reads rr ON rr.reply_id=r.id AND rr.user_id=thread.owner_user_id
+           WHERE thread.case_id=? ORDER BY r.ts,r.id""",
         (case_id,),
     )
     return [dict(row) for row in rows]

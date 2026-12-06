@@ -304,7 +304,7 @@ function replyText(reply){
 function renderReplies(record,host){
   const groups=new Map();
   for(const reply of record.slack_replies||[]){
-    const key=reply.channel+':'+reply.thread_ts;
+    const key=reply.thread_id??(reply.channel+':'+reply.thread_ts);
     if(!groups.has(key))groups.set(key,[]);
     groups.get(key).push(reply);
   }

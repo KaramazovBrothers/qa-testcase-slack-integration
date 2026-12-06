@@ -2,8 +2,9 @@
 #
 # One process, no build tools: the frontend bundle in `app/static` is committed,
 # and `psycopg[binary]` ships wheels, so the runtime stage needs neither node
-# nor gcc. Matches `DEVOPS_TASK.md`: exactly one worker because the Slack reply
-# stream (SSE) keeps its subscribers in this process' memory.
+# nor gcc. Reply streams poll a PostgreSQL outbox and work across workers.
+# Schema upgrades (including v14 threads) run transactionally before readiness;
+# deploy new code together, without overlapping old and new application versions.
 
 FROM python:3.11-slim AS build
 
@@ -38,14 +39,14 @@ COPY --from=build /opt/venv /opt/venv
 WORKDIR /app
 COPY app ./app
 
-# `config/slack_routes.json` is environment-specific and git-ignored: it is
+# `config/slack_routes.json` is environment-specific: it is
 # copied from a secret/ConfigMap over this directory at run time. Only the
 # example ships in the image, and the app falls back to SLACK_CHANNEL_ID when
 # the real file is absent.
 COPY config/slack_routes.example.json ./config/
 
-# Local usage keeps SQLite in `data/`; in production PostgreSQL is used and this
-# directory stays empty. The mount point must exist and be writable.
+# PostgreSQL stores application state in every mode. Keep the existing writable
+# data mount for local operational files; schema migration needs no new volume.
 RUN mkdir -p /app/data && chown -R qahelper:qahelper /app
 
 USER qahelper
@@ -54,7 +55,7 @@ EXPOSE 8000
 
 # `GET /` answers 200 only after the schema is ready, so this is a real
 # readiness probe and not just "the socket is open".
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/', timeout=4).status == 200 else 1)"
 
 # `--no-proxy-headers` is intentionally absent: behind the corporate proxy the

@@ -86,3 +86,12 @@ test('a reply without files keeps the previous placeholder',()=>{
   f.run('adoptSet(saved)');
   assert.equal(f.doc.querySelector('.slack-replies p span').textContent,'(без текста)');
 });
+test('thread IDs separate discussions even when Slack channel and timestamps coincide',async()=>{
+  const f=fixture();f.ctx.saved=structuredClone(snapshot);
+  f.ctx.saved.cases[0].slack_replies.forEach((r,i)=>{r.thread_id=100+i;r.channel='C';r.thread_ts='1';});
+  f.run('adoptSet(saved)');
+  assert.equal(f.doc.querySelectorAll('.slack-replies').length,2);
+  f.run('setRepliesRead=async(record,ids,read)=>{apiCalls.push({ids,read});}');
+  await f.doc.querySelectorAll('.replies-toggle')[1].onclick();
+  assert.deepEqual(Array.from(f.ctx.apiCalls[0].ids),[2]);
+});

@@ -55,10 +55,12 @@ class SetRepliesTests(EngineTestCase):
                 (storage.LOCAL_USER_ID, 'C1', '1.2', '2026-01-01T00:00:00+00:00', '1.1', '["1.1","1.2"]'),
             ).lastrowid
             db.execute('INSERT INTO slack_send_cases(send_id,case_id) VALUES(?,?)', (send_id, case_id))
+            from app.slack_threads import bind_send
+            thread_id = bind_send(db, send_id)[0]
             db.execute(
-                "INSERT INTO slack_replies(send_id,channel,thread_ts,ts,author_id,text,received_at)"
+                "INSERT INTO slack_replies(thread_id,channel,thread_ts,ts,author_id,text,received_at)"
                 " VALUES(?,?,?,?,?,?,?)",
-                (send_id, 'C1', '1.1', '1.3', 'U_HUMAN', 'Ответ', '2026-01-01T00:00:05+00:00'),
+                (thread_id, 'C1', '1.1', '1.3', 'U_HUMAN', 'Ответ', '2026-01-01T00:00:05+00:00'),
             )
         case = self.client.get(f"/api/tasks/{task}/sets/{saved['id']}").json()['cases'][0]
         self.assertEqual(len(case['slack_replies']), 1)

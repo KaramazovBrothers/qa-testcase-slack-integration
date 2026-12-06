@@ -82,16 +82,19 @@ def test_connection(url: str):
 
 
 def initialize():
-    """Create the v13 schema on an empty database.
+    """Create or transactionally upgrade the PostgreSQL schema.
 
-    `pg_schema` holds the resulting schema, so no migration replay is needed.
+    Existing reply IDs and read state survive the v14 thread migration.
     """
     from app import pg_schema
 
     with connection() as db:
+        db.execute('SELECT pg_advisory_xact_lock(713042614)')
         db.execute(pg_schema.CREATE_SCHEMA)
         for statement in pg_schema.POSTGRES_UPGRADES:
             db.execute(statement)
+        from app import thread_migration
+        thread_migration.upgrade(db)
         db.execute(pg_schema.CREATE_RULES)
         has_rows = db.execute("SELECT count(*) AS n FROM users").fetchone()["n"]
         return {"users": has_rows}

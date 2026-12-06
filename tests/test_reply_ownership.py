@@ -60,7 +60,9 @@ class ReplyOwnershipTests(EngineTestCase):
         self.assertEqual(slack_stream.user_events(self.b), [])
         self.deliver(team='TB')
         self.assertEqual(len(slack_stream.user_events(self.b)), 1)
-        self.assertTrue(all(json.loads(e['payload'])['send_id'] == self.send_b
+        with storage.connection() as db:
+            thread_b = db.execute('SELECT id FROM slack_threads WHERE case_id=?', (self.cb,)).fetchone()['id']
+        self.assertTrue(all(json.loads(e['payload'])['thread_id'] == thread_b
                             for e in slack_stream.user_events(self.b)))
         self.assertEqual(storage.get_slack_token(self.a), 'token-a')
         self.assertEqual(storage.get_slack_token(self.b), 'token-b')
@@ -110,9 +112,9 @@ class ReplyOwnershipTests(EngineTestCase):
         self.assertTrue(self.replies()[0]['unread'])
         self.assertEqual(self.client.get('/api/tasks').json()[0]['unread_count'], 1)
 
-    def test_same_workspace_routes_to_all_tracked_sends(self):
+    def test_same_workspace_routes_to_all_owned_threads(self):
         with storage.connection() as db:
-            db.execute('UPDATE slack_sends SET team_id=? WHERE id=?', ('TA', self.send_b))
+            db.execute('UPDATE slack_threads SET team_id=? WHERE case_id=?', ('TA', self.cb))
         self.deliver(subtype='thread_broadcast')
         self.assertEqual(len(slack_stream.user_events(self.a)), 1)
         self.assertEqual(len(slack_stream.user_events(self.b)), 1)
@@ -141,3 +143,18 @@ class ReplyOwnershipTests(EngineTestCase):
         slack_history.append_own_message(self.send_a, '10.2', self.a)
         self.assertEqual([r['ts'] for r in self.replies()], ['10.3'])
         self.assertTrue(self.replies()[0]['unread'])
+
+    def test_removed_send_keeps_closed_task_unread_and_thread_acknowledgement(self):
+        self.deliver()
+        first = self.replies()[0]
+        slack_history.forget_send(self.send_a, self.a)
+        self.assertEqual(self.client.post(f'/api/tasks/{self.ta}/status').status_code, 200)
+        task = self.client.get('/api/tasks').json()[0]
+        self.assertEqual(task['status'], 'done')
+        self.assertEqual(task['unread_count'], 1)
+        self.assertEqual(self.replies()[0]['id'], first['id'])
+        self.assertEqual(self.mark([first['id']]).status_code, 200)
+        self.assertEqual(self.deliver(ts='10.3')['status'], 'stored')
+        self.assertEqual([r['unread'] for r in self.replies()], [False, True])
+        self.assertEqual(self.client.get('/api/tasks').json()[0]['unread_count'], 1)
+        self.assertTrue(slack_stream.user_events(self.a))

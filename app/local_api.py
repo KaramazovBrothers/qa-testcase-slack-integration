@@ -181,10 +181,12 @@ def attach_replies(db, cases):
     """Every case carries its thread replies in the set payload.
 
     The workspace needs them at load time: a case that already has answers must
-    not look like it received one just now. One query for the whole set.
+    not look like it received one just now. Read markers come from PostgreSQL.
     """
     from app.slack_events import replies_for_case
 
+    from app.slack_threads import attach_threads
+    attach_threads(db, cases)
     for case in cases:
         case['slack_replies'] = replies_for_case(db, case['id'])
     attach_reply_authors(db, [r for case in cases for r in case['slack_replies']])
@@ -267,8 +269,8 @@ def update_reply_read(task_id: int, set_id: int, case_id: int, payload: ReplyRea
             else:
                 db.execute('DELETE FROM slack_reply_reads WHERE user_id=? AND reply_id=?',
                            (user_id, reply['id']))
-        for send_id in {r['send_id'] for r in selected}:
-            slack_stream.file_event({'type': 'read-state', 'send_id': send_id,
+        for thread_id in {r['thread_id'] for r in selected}:
+            slack_stream.file_event({'type': 'read-state', 'thread_id': thread_id,
                                      'event_id': str(uuid4())}, db=db)
         replies = slack_events.replies_for_case(db, case_id)
         attach_reply_authors(db, replies)
@@ -290,10 +292,10 @@ def update_task_reply_read(task_id: int, payload: TaskReplyReadInput,
         require_task(db, task_id, user_id)
         db.execute('SELECT id FROM users WHERE id=? FOR UPDATE', (user_id,)).fetchone()
         rows = db.execute(
-            """SELECT r.id AS reply_id, r.send_id AS send_id
+            """SELECT r.id AS reply_id, r.thread_id AS thread_id
                FROM slack_replies r
-               JOIN slack_send_cases link ON link.send_id=r.send_id
-               JOIN test_cases c ON c.id=link.case_id
+               JOIN slack_threads thread ON thread.id=r.thread_id
+               JOIN test_cases c ON c.id=thread.case_id
                JOIN case_sets s ON s.id=c.set_id
                WHERE s.task_id=? ORDER BY r.id""",
             (task_id,),
@@ -307,8 +309,8 @@ def update_task_reply_read(task_id: int, payload: TaskReplyReadInput,
             else:
                 db.execute('DELETE FROM slack_reply_reads WHERE user_id=? AND reply_id=?',
                            (user_id, reply['reply_id']))
-        for send_id in {reply['send_id'] for reply in rows}:
-            slack_stream.file_event({'type': 'read-state', 'send_id': send_id,
+        for thread_id in {reply['thread_id'] for reply in rows}:
+            slack_stream.file_event({'type': 'read-state', 'thread_id': thread_id,
                                      'event_id': str(uuid4())}, db=db)
         return {'read': payload.read, 'replies': len(rows)}
 
@@ -317,9 +319,8 @@ def update_task_reply_read(task_id: int, payload: TaskReplyReadInput,
 def read_slack_sends(user_id: CurrentUserId = storage.LOCAL_USER_ID):
     """Which task each Slack message belongs to, for the open browser tab.
 
-    A reply can belong to a ticket other than the one on screen. The stream
-    frame carries only `send_id`, so the page needs this small map to file the
-    news under the right ticket instead of dropping it.
+    Legacy send-history mapping. Reply routing uses case-owned slack_threads;
+    current streams invalidate server state and do not depend on this map.
     """
     with storage.connection() as db:
         rows = db.execute(
@@ -347,8 +348,8 @@ def list_tasks(q: str = Query(default='', max_length=80),
             "SELECT id,jira_id,title,status,created_at,updated_at, "
             "(SELECT count(DISTINCT r.id) FROM case_sets cs "
             "JOIN test_cases c ON c.set_id=cs.id "
-            "JOIN slack_send_cases l ON l.case_id=c.id "
-            "JOIN slack_replies r ON r.send_id=l.send_id "
+            "JOIN slack_threads th ON th.case_id=c.id "
+            "JOIN slack_replies r ON r.thread_id=th.id "
             "LEFT JOIN slack_reply_reads rr ON rr.reply_id=r.id AND rr.user_id=tasks.owner_user_id "
             "WHERE cs.task_id=tasks.id AND rr.reply_id IS NULL) AS unread_count FROM tasks "
             # Case-insensitive search without instr()/strpos(): LIKE with lower()

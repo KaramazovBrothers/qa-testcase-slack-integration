@@ -8,7 +8,7 @@ Replies from the thread are pulled back over SSE.
 
 - Backend: FastAPI + uvicorn, PostgreSQL 16 (the only supported database).
 - Frontend: ES modules in `static-src/`; the built bundle lives in `app/static/`.
-- Database schema: created and upgraded automatically on start (version 13).
+- Database schema: created and upgraded automatically on start (version 14).
 
 ---
 
@@ -49,9 +49,8 @@ uvicorn app.main:app --workers 1 --host 127.0.0.1 --port 8000
 
 Open <http://127.0.0.1:8000>.
 
-> **`--workers 1` is required.** The Slack reply stream (SSE) keeps its
-> subscribers in process memory; a second worker silently loses live replies for
-> half the tabs. The same constraint is recorded in `docker-compose.yml`.
+The default is one worker. Reply streams poll a PostgreSQL outbox and can see
+committed events from other workers; correctness does not depend on process memory.
 
 The schema is created on the first start, nothing has to be applied by hand.
 
@@ -82,8 +81,8 @@ must overwrite the identity header. Each account's Slack OAuth token and team
 are stored separately; a token alone does not establish a browser identity.
 
 Slack replies use HTTP Event Subscriptions (`/slack/events`), not Socket Mode.
-Recorded sends retain their Slack team ID. Events match that team, channel and
-thread, and browser subscriptions expose only the authenticated owner's sends.
+Case-owned threads retain their Slack team ID. Events match that team, channel
+and thread, and browser subscriptions expose only the authenticated owner's discussions.
 Replies and their durable SSE notifications commit in one transaction.
 The browser reconciles server state on connection and periodically, including
 when a different server worker received the Slack event.
@@ -132,17 +131,81 @@ Demo/pilot (application plus a local PostgreSQL):
 
 ```sh
 cp .env.example .env
-docker compose up -d          # app + db
+docker compose --profile demo up -d          # app + db
 ```
 
 Production (external managed PostgreSQL):
 
 ```sh
-docker compose --profile app up -d app
+docker compose up -d app
 ```
 
 In both cases `QAHELPER_DATABASE_URL` comes from `.env`. The port is published
 only on `127.0.0.1:8000` — a reverse proxy is expected in front of it.
+
+---
+
+## Slack thread relations and the v14 upgrade
+
+```mermaid
+erDiagram
+    users ||--o{ tasks : owns
+    tasks ||--|| case_sets : contains
+    case_sets ||--o{ test_cases : contains
+    test_cases ||--o{ slack_threads : discussions
+    users ||--o{ slack_threads : owns
+    slack_threads ||--o{ slack_replies : replies
+    slack_replies ||--o{ slack_reply_reads : read_marks
+    users ||--o{ slack_reply_reads : acknowledges
+    slack_threads ||--o{ slack_send_threads : audit_links
+    slack_sends ||--o{ slack_send_threads : deliveries
+```
+
+`slack_threads.case_id` is the authoritative relation. The set follows through
+`test_cases.set_id`; it is not duplicated on the thread. A case may have multiple
+Slack threads. `(case_id, team_id, channel, thread_ts)` identifies its discussion.
+A physical Slack thread shared with several cases has a discussion for each case,
+so their acknowledgements remain independent. Owner checks are enforced in the DB.
+
+`slack_replies.thread_id` is required. `send_id` is nullable legacy provenance,
+not routing: deleting a send leaves the discussion and replies intact. The old
+`slack_send_cases` links remain for send-history UI compatibility. Deleting a
+case itself still deletes its discussions, as before. New events and read-state
+notifications use `thread_id`, and reply deduplication uses `(thread_id, ts)`.
+
+The transactional migration preserves original reply IDs, text, author,
+attachments and server read marks. For a legacy send linked to multiple cases,
+it retains the original ID on the first case and copies the reply and all its
+read marks for the others. Startup applies it once. Orphan replies or ambiguous
+same-case/thread/timestamp duplicates abort and roll back; repair those legacy
+links explicitly rather than discarding records. The migration takes table
+locks, so schedule a maintenance window and do not mix old and new app versions.
+
+Before upgrading an existing deployment:
+
+1. Stop old application instances and back up PostgreSQL with `pg_dump -Fc`
+   using your managed connection settings. Keep the dump outside the repository
+   and verify it can be restored. Do not remove the PostgreSQL data volume.
+2. Build the new image: `docker compose build app`.
+3. Validate against that database without committing:
+   `docker compose run --rm --no-deps app python -m app.thread_migration --check`.
+4. Apply explicitly:
+   `docker compose run --rm --no-deps app python -m app.thread_migration`.
+5. Start `docker compose up -d app`, verify readiness and existing discussions,
+   then test a new Slack reply and explicit acknowledgement.
+
+For a local virtualenv, the same commands are `.venv/bin/python -m
+app.thread_migration --check` and `.venv/bin/python -m app.thread_migration`.
+The module loads `.env`. Startup also applies the migration automatically if
+step 4 was skipped. `--check` rolls back table changes; PostgreSQL sequences may
+advance during a dry run. Rolling back application code alone is unsafe after
+v14: use the matching database backup, accounting for any replies received since.
+
+The existing Dockerfile copies `app/`, so the migration is included with no new
+packages or volume. Readiness waits for initialization; the startup grace period
+is 60 seconds. Proxy buffering must be off for `/api/tasks/reply-stream` and
+legacy set streams. This repository has no `.gitlab-ci.yml`; the local regression
+gate is shared by the personal and corporate remotes.
 
 ---
 

@@ -47,6 +47,8 @@ def record_send(case_ids, response, user_id=storage.LOCAL_USER_ID, thread_ts=Non
         send_id = cursor.lastrowid
         db.executemany('INSERT INTO slack_send_cases(send_id,case_id) VALUES(?,?)',
                        [(send_id, case_id) for case_id in set(case_ids)])
+        from app.slack_threads import bind_send
+        bind_send(db, send_id)
     return send_id
 
 
@@ -64,9 +66,9 @@ def append_own_message(send_id, ts, user_id=storage.LOCAL_USER_ID):
         if row is None:
             return
         related = db.execute(
-            """SELECT * FROM slack_sends WHERE channel=?
-               AND team_id IS NOT DISTINCT FROM ? AND thread_ts=? ORDER BY owner_user_id,id""",
-            (row['channel'], row['team_id'], row['thread_ts']),
+            """SELECT * FROM slack_threads WHERE channel=?
+               AND team_id=? AND thread_ts=? ORDER BY owner_user_id,id""",
+            (row['channel'], row['team_id'] or '', row['thread_ts'] or row['ts']),
         ).fetchall()
         for owner in sorted({r['owner_user_id'] for r in related} | {user_id}):
             db.execute('SELECT id FROM users WHERE id=? FOR UPDATE', (owner,)).fetchone()
@@ -78,11 +80,13 @@ def append_own_message(send_id, ts, user_id=storage.LOCAL_USER_ID):
         # Reconcile that exact timestamp, never suppress intervening human replies.
         from app import slack_stream
         from uuid import uuid4
-        for related_send in related:
-            deleted = db.execute('DELETE FROM slack_replies WHERE send_id=? AND ts=?',
-                                 (related_send['id'], ts)).rowcount
+        for thread in related:
+            db.execute("UPDATE slack_threads SET own_ts=(own_ts::jsonb || jsonb_build_array(?::text))::text WHERE id=?",
+                       (ts, thread['id']))
+            deleted = db.execute('DELETE FROM slack_replies WHERE thread_id=? AND ts=?',
+                                 (thread['id'], ts)).rowcount
             if deleted:
-                slack_stream.file_event({'type': 'sync', 'send_id': related_send['id'],
+                slack_stream.file_event({'type': 'sync', 'thread_id': thread['id'],
                                          'event_id': str(uuid4())}, db=db)
 
 
@@ -322,7 +326,7 @@ async def delete_send(user_token, send_id, user_id=storage.LOCAL_USER_ID):
 
 
 def forget_send(send_id, user_id=storage.LOCAL_USER_ID):
-    """Drop the local record; cascades remove replies and case links."""
+    """Drop the send audit record; case-owned threads and replies survive."""
     with storage.connection() as db:
         db.execute('DELETE FROM slack_sends WHERE id=? AND owner_user_id=?', (send_id, user_id))
 
