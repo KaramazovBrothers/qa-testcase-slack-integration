@@ -193,7 +193,7 @@ const markLabel=el('label',undefined,'check case-mark-label');markLabel.append(m
 const label=el('label','Тестовый аккаунт'),select=el('select');select.setAttribute('aria-label','Тестовый аккаунт');const none=el('option','Без назначения');none.value='';select.append(none);for(const a of accounts){const o=el('option',`${a.name} · ${a.account_id||a.login||'без ID'}`);o.value=a.id;select.append(o);}select.value=record.test_account_id||'';select.onchange=()=>{const chosen=accounts.find(a=>a.id===select.value)||null;if(select.value&&!chosen){notice('Аккаунт не найден в списке региона. Обновите задачу.',true);return;}record.test_account_id=chosen?chosen.id:null;if(chosen)applyAccount(record,chosen);body.textContent=record.text;mark();};label.append(select);
 const statusLabel=el('label','Статус');statusLabel.hidden=true;
 const [ql,qa]=field('Личный комментарий',record.qa_comment,'textarea');qa.maxLength=20000;
-heading.oninput=()=>{record.title=heading.innerText;mark();};body.oninput=()=>{record.text=body.innerText;mark();};request.oninput=()=>{record.request_text=request.value;mark();};comment.oninput=()=>{record.comment=comment.value;mark();};qa.oninput=()=>{record.qa_comment=qa.value;mark();};
+heading.oninput=()=>{record.title=heading.innerText;syncRequestText(record,request);mark();};body.oninput=()=>{record.text=body.innerText;mark();};request.oninput=()=>{record.request_text=request.value;mark();};comment.oninput=()=>{record.comment=comment.value;mark();};qa.oninput=()=>{record.qa_comment=qa.value;mark();};
 const picture=el('div',undefined,'case-image');renderCaseImage(picture,record);const apk=el('div',undefined,'apk-note');renderApkNote(apk,record);const history=el('div',undefined,'slack-history');renderHistory(record,history);
 const foldable=el('div',undefined,'case-foldable');const long=el('div',undefined,'case-long');long.append(body,rl,cl);foldable.append(long,label,ql,picture,apk);
 // A card rebuilt by renderCases() must stay folded if the operator folded it.
@@ -303,11 +303,12 @@ function replyText(reply){
 }
 function renderReplies(record,host){
   const groups=new Map();
-  for(const reply of record.slack_replies||[]){
-    const key=reply.thread_id??(reply.channel+':'+reply.thread_ts);
-    if(!groups.has(key))groups.set(key,[]);
-    groups.get(key).push(reply);
-  }
+  // One card shows one case, so its replies are one conversation: every thread
+  // the case was sent to is merged into a single block. Splitting per message
+  // made a case look like several unrelated threads after a few sends.
+  const replies=(record.slack_replies||[]).slice().sort((a,b)=>
+    String(a.received_at||'').localeCompare(String(b.received_at||''))||(a.id-b.id));
+  if(replies.length)groups.set(record.id??'case',replies);
   for(const replies of groups.values()){
     const unread=replies.some(r=>r.unread);
     const box=el('div',undefined,'slack-replies');
@@ -420,9 +421,23 @@ function caseHeader(){
 const generated=(gen&&gen.caseText?gen.caseText():'').split('\n\n')[0].trimEnd();
 return (generated||'Cashdesk payment request:')+'\n\n\n';
 }
+function requestTextFor(title){
+// The Slack notice always carries the request line and the case name; a case
+// added here started with an empty field, so the thread lost both.
+const payout=(currentSet&&currentSet.operation)==='payout';
+let base='Просьба провести тест '+(payout?'выплаты':'депозита')+'.';
+try{const language=gen&&gen.snapshot?gen.snapshot().language:'ru';if(language==='en')base='Please perform the test '+(payout?'payout':'deposit')+'.';else if(language==='uk')base='Просимо провести тест '+(payout?'виплати':'депозиту')+'.';}catch(_){/* keep the Russian line */}
+return [base,title].filter(Boolean).join('\n');}
+/** Track the case name in the Slack request until the operator rewrites it. */
+function syncRequestText(record,request){
+const current=request.value||'';
+// Only the generated two lines follow the name; anything longer was typed by a person.
+if(current.split('\n').length>2)return;
+record.request_text=requestTextFor(record.title||'');request.value=record.request_text;}
 function addCase(){
 if(!gen)return;
-const record={client_key:uuid(),title:'Новый кейс',text:caseHeader(),comment:'',request_text:'',status:'Not tested',qa_comment:'',bug_links:[],test_account_id:null};
+const title='Новый кейс';
+const record={client_key:uuid(),title,text:caseHeader(),comment:'',request_text:requestTextFor(title),status:'Not tested',qa_comment:'',bug_links:[],test_account_id:null};
 cases=[...(cases||[]),record];
 renderCases();mark();
 const cards=$('cases').children;const node=cards[cards.length-1];if(node){node.scrollIntoView({block:'center'});const heading=node.querySelector('h3');if(heading)heading.focus();}
@@ -434,7 +449,7 @@ if(Date.now()-lastSlackSend<15000&&!confirm('Предыдущая отправк
 // The one place people for tags live is the panel above. Empty means nobody
 // is notified, so ask before a case lands in the channel with no tag at all.
 if(!mentions.length&&!confirm('В «Люди для тегов в Slack» никого нет.\n\nОтправить в Slack без тегов? Кейс попадёт в канал, но никто не получит уведомление.')){notice('Отправка отменена: добавьте людей для тегов и отправьте снова.');return;}
-try{notice('Отправка в Slack…');const result=await api('/slack/send-cases','POST',{region:currentSet.region,operation:currentSet.operation,mention_users:mentions,cases:selected.map(c=>({case_ids:[c.id],title:c.title,text:c.text,comment:c.comment,request_text:c.request_text,licence:caseLicence(c),image_id:imageFor(c)?.id||null}))});lastSlackSend=Date.now();notice(`В Slack отправлено кейсов: ${result.sent}.`);if(marked)selectedCases.clear();}catch(e){notice(e.message+' Автоматического повтора отправки не будет. Проверьте историю перед новой отправкой.',true);}finally{await refreshHistory();}});}
+try{notice('Отправка в Slack…');const result=await api('/slack/send-cases','POST',{region:currentSet.region,operation:currentSet.operation,mention_users:mentions,cases:selected.map(c=>({case_ids:[c.id],title:c.title,text:c.text,comment:c.comment,request_text:(c.request_text&&c.request_text.trim())||requestTextFor(c.title),licence:caseLicence(c),image_id:imageFor(c)?.id||null}))});lastSlackSend=Date.now();notice(`В Slack отправлено кейсов: ${result.sent}.`);if(marked)selectedCases.clear();}catch(e){notice(e.message+' Автоматического повтора отправки не будет. Проверьте историю перед новой отправкой.',true);}finally{await refreshHistory();}});}
 $('saveWork').onclick=$('saveCurrent').onclick=()=>action(saveWork);$('copyTask').onclick=()=>action(copyTask);$('newTask').onclick=()=>action(()=>newDraft());$('addAccount').onclick=event=>{event.preventDefault();event.stopPropagation();accounts.push({id:null,name:'Юзер '+(accounts.length+1),account_id:'',login:'',password:'',kind:'main'});renderAccounts();mark();};$('sendSet').onclick=()=>send((cases||[]).map(c=>c.client_key));
 $('sendMarked').onclick=()=>action(async()=>{
   const keys=[...selectedCases].filter(key=>(cases||[]).some(c=>c.client_key===key));

@@ -1,8 +1,14 @@
+import asyncio
 import time
 
 import httpx
 
 SLACK_POST_MESSAGE_URL = "https://slack.com/api/chat.postMessage"
+
+# A file shared into a thread appears in `conversations.replies` only after a
+# short indexing delay, so the message that carries it is read a few times.
+THREAD_READ_ATTEMPTS = 6
+THREAD_READ_DELAY_SECONDS = 1.0
 
 # Slack answers these when the person must authorize the app again. They are
 # kept distinct from ordinary failures so the caller can forget the token
@@ -157,28 +163,122 @@ async def delete_message(user_token: str, channel_id: str, message_ts: str) -> d
         response.raise_for_status()
         return response.json()
 
+def _match_message_ts(messages, text: str) -> str | None:
+    """The newest message whose text belongs to the case body we posted.
+
+    Slack rewrites a bare URL as `<https://…>` when it renders a message, so the
+    whole text never matches verbatim. The first line (the case title) is stable
+    and the body is the newest message that starts with it.
+    """
+    title = text.split("\n", 1)[0]
+    for message in reversed(messages):
+        candidate = message.get("text") or ""
+        if not message.get("ts") or not candidate:
+            continue
+        if candidate == text or (len(title) >= 12 and candidate.startswith(title)):
+            return message["ts"]
+    return None
+
+
+async def upload_files(user_token: str, channel_id: str, files, *,
+                       thread_ts: str | None = None,
+                       initial_comment: str = "") -> dict:
+    """Upload several binaries and share them as ONE message.
+
+    A message can carry more than one file: the `files` list of
+    `files.completeUploadExternal` takes every id and posts them together with
+    `initial_comment`. One call means one thread message, so the reader sees the
+    case body, its picture and the build at once instead of three entries.
+    """
+    headers = {"Authorization": f"Bearer {user_token}"}
+    uploaded = []
+    async with httpx.AsyncClient(timeout=120) as client:
+        for filename, content in files:
+            opened = (await client.get(
+                "https://slack.com/api/files.getUploadURLExternal", headers=headers,
+                params={"filename": filename, "length": len(content)},
+            )).json()
+            if not opened.get("ok"):
+                raise RuntimeError(f"Slack upload URL failed: {opened.get('error', 'unknown_error')}")
+            sent = await client.post(
+                opened["upload_url"], files={"file": (filename, content)},
+            )
+            sent.raise_for_status()
+            uploaded.append({"id": opened["file_id"], "title": filename})
+        response = await client.post(
+            "https://slack.com/api/files.completeUploadExternal",
+            headers={**headers, "Content-Type": "application/json; charset=utf-8"},
+            json={"files": uploaded, "channel_id": channel_id,
+                  "thread_ts": thread_ts, "initial_comment": initial_comment},
+        )
+        response.raise_for_status()
+        completed = response.json()
+    if not completed.get("ok"):
+        raise RuntimeError(f"Slack upload failed: {completed.get('error', 'unknown_error')}")
+    return completed
+
+
+async def thread_message_ts(user_token: str, channel_id: str, thread_ts: str,
+                            text: str) -> str | None:
+    """Find the most recent message of a thread whose text is exactly `text`.
+
+    `files.completeUploadExternal` reports which file it shared but never the
+    `ts` of the message it created, so the case body it posted has to be found
+    in the thread. Matching the whole text keeps a later, similar message from
+    being acknowledged by mistake.
+    """
+    async with httpx.AsyncClient(timeout=30) as client:
+        # Slack indexes a freshly shared file with a short delay, so the first
+        # read may legitimately miss the message. A few short retries keep the
+        # send from failing on that delay alone; a match always wins.
+        for attempt in range(THREAD_READ_ATTEMPTS):
+            response = await client.get(
+                "https://slack.com/api/conversations.replies",
+                headers={"Authorization": f"Bearer {user_token}"},
+                params={"channel": channel_id, "ts": thread_ts, "limit": 200},
+            )
+            response.raise_for_status()
+            answer = response.json()
+            if answer.get("ok"):
+                found = _match_message_ts(answer.get("messages") or [], text)
+                if found:
+                    return found
+            if attempt + 1 < THREAD_READ_ATTEMPTS:
+                await asyncio.sleep(THREAD_READ_DELAY_SECONDS)
+    if not answer.get("ok"):
+        raise RuntimeError(f"Slack thread read failed: {answer.get('error', 'unknown_error')}")
+    return None
+
+
 async def upload_file(user_token: str, channel_id: str, filename: str,
                       content: bytes, *, thread_ts: str | None = None,
-                      initial_comment: str = "") -> dict:
-    """Upload a binary to a channel or thread.
+                      initial_comment: str = "",
+                      file_id: str | None = None) -> dict:
+    """Upload a binary and share it in a channel or thread.
 
     Slack retired files.upload; the current flow asks for an upload URL, sends
-    the bytes there, then completes the upload against the channel. Each step
-    can fail on its own, so the caller gets the message that names it.
+    the bytes there, then completes the upload. Each step can fail on its own,
+    so the caller gets the message that names it.
+
+    `file_id` reuses a file that was already uploaded: completing it again
+    shares the same bytes in another place without sending them twice.
     """
     headers = {"Authorization": f"Bearer {user_token}"}
     async with httpx.AsyncClient(timeout=60) as client:
-        opened = (await client.get(
-            "https://slack.com/api/files.getUploadURLExternal", headers=headers,
-            params={"filename": filename, "length": len(content)},
-        )).json()
-        if not opened.get("ok"):
-            raise RuntimeError(f"Slack upload URL failed: {opened.get('error', 'unknown_error')}")
+        if file_id:
+            opened = {"ok": True, "file_id": file_id}
+        else:
+            opened = (await client.get(
+                "https://slack.com/api/files.getUploadURLExternal", headers=headers,
+                params={"filename": filename, "length": len(content)},
+            )).json()
+            if not opened.get("ok"):
+                raise RuntimeError(f"Slack upload URL failed: {opened.get('error', 'unknown_error')}")
 
-        sent = await client.post(
-            opened["upload_url"], files={"file": (filename, content)},
-        )
-        sent.raise_for_status()
+            sent = await client.post(
+                opened["upload_url"], files={"file": (filename, content)},
+            )
+            sent.raise_for_status()
 
         payload = {"files": [{"id": opened["file_id"], "title": filename}]}
         if channel_id:
@@ -186,6 +286,8 @@ async def upload_file(user_token: str, channel_id: str, filename: str,
         if thread_ts:
             payload["thread_ts"] = thread_ts
         if initial_comment:
+            # A file shared in a thread needs text to land in that thread:
+            # without it Slack posts the upload without a message body.
             payload["initial_comment"] = initial_comment
         completed = (await client.post(
             "https://slack.com/api/files.completeUploadExternal",

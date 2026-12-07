@@ -156,8 +156,13 @@ class WebviewTests(EngineTestCase):
 
     def test_sending_a_licence_case_attaches_the_build(self):
         self.upload(payload=b'BUILD-BYTES', name='wv.apk')
+        # Slack cannot attach a file to an existing message, so the APK is one
+        # The build shares the case body's message: one message, not a second
+        # thread entry that would read as a new answer.
         uploader = AsyncMock(return_value={'ok': True, 'files': [{'id': 'F1'}]})
-        with patch('app.main.upload_file', uploader):
+        with patch('app.main.post_message', AsyncMock(return_value={'channel': 'C', 'ts': '1700000000.000001'})), \
+             patch('app.main.slack_client.upload_files', uploader), \
+             patch('app.main.thread_message_ts', AsyncMock(return_value='1700000000.000002')):
             response = self.client.post('/slack/send-cases', json={
                 'region': 'TR', 'mention_users': [],
                 'cases': [{'case_ids': [], 'title': 'WebView', 'text': 'Body',
@@ -165,13 +170,15 @@ class WebviewTests(EngineTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         uploader.assert_awaited_once()
         args = uploader.await_args.args
-        self.assertEqual(args[2], 'wv.apk')
-        self.assertEqual(args[3], b'BUILD-BYTES')
+        self.assertEqual([name for name, _ in args[2]], ['wv.apk'])
+        self.assertEqual(args[2][0][1], b'BUILD-BYTES')
+        self.assertEqual(uploader.await_args.kwargs.get('thread_ts'), '1700000000.000001')
+        self.assertEqual(uploader.await_args.kwargs.get('initial_comment'), 'WebView\n\nBody')
 
     def test_a_case_without_a_licence_attaches_nothing(self):
         self.upload()
         uploader = AsyncMock()
-        with patch('app.main.upload_file', uploader):
+        with patch('app.main.slack_client.upload_files', uploader):
             response = self.client.post('/slack/send-cases', json={
                 'region': 'TR', 'mention_users': [],
                 'cases': [{'case_ids': [], 'title': 'Plain', 'text': 'Body'}]})
@@ -181,7 +188,7 @@ class WebviewTests(EngineTestCase):
 
     def test_a_licence_case_without_a_build_does_not_upload(self):
         uploader = AsyncMock()
-        with patch('app.main.upload_file', uploader):
+        with patch('app.main.slack_client.upload_files', uploader):
             response = self.client.post('/slack/send-cases', json={
                 'region': 'TR', 'mention_users': [],
                 'cases': [{'case_ids': [], 'title': 'WebView', 'text': 'Body', 'licence': 'com'}]})

@@ -182,21 +182,23 @@ class SlackHistoryTests(EngineTestCase):
 
     def test_upload_failure_preserves_acknowledged_body(self):
         """An upload error must keep the already posted body recorded."""
+        # The picture rides on the case body, so the body and the failed upload
+        # are the same call: the parent is the only message already posted.
         self.sender.side_effect = [
             {'channel': 'C_ACTUAL', 'ts': '1700000000.000001'},
-            {'channel': 'C_ACTUAL', 'ts': '1700000000.000002'},
         ]
         with patch.object(main.case_images, 'read_image', return_value={'id': 1}), \
              patch.object(main.case_images, 'for_slack', return_value={'filename': 'test.png', 'content': b'test'}), \
-             patch.object(main, 'upload_file', AsyncMock(side_effect=httpx.ReadTimeout('upload'))) as upload:
+             patch.object(main.slack_client, 'upload_files', AsyncMock(side_effect=httpx.ReadTimeout('upload'))) as upload:
             response = self.client.post('/slack/send-cases', json={
                 'region': 'TR', 'mention_users': [], 'cases': [
                     {'title': 'A', 'text': 'Body A', 'case_ids': [self.a], 'image_id': 1},
                 ],
             })
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(len(self.history()), 1)
-        self.assertEqual(self.history()[0]['ts'], '1700000000.000002')
+        # Only the parent exists in Slack, so nothing is acknowledged yet: a
+        # retry must be able to post the case body again.
+        self.assertEqual(len(self.history()), 0)
         upload.assert_awaited_once()
 
     def test_invalid_binding_rejected_before_posting(self):
