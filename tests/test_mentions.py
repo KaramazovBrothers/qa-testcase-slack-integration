@@ -57,6 +57,18 @@ class MentionsTests(unittest.TestCase):
         parents = [c.args[2] for c in sender.call_args_list if not c.kwargs.get('thread_ts')]
         self.assertEqual(parents, ['@testuser1 Custom first', '@testuser1 Custom second'])
 
+    def test_blank_request_still_names_the_case(self):
+        # A case saved without its own request (an added case with an empty
+        # field) must still ping with the standard line and the case name.
+        sender = AsyncMock(return_value={'ts': '1.1'})
+        cases = [{'title': 'Название кейса', 'text': 'body', 'request_text': ''},
+                 {'title': 'Без поля', 'text': 'body'}]
+        with patch.object(storage, 'get_slack_token', return_value='test-only'), patch.object(main, 'get_slack_route', return_value=('C_TEST', [])), patch.object(main, 'post_message', sender):
+            asyncio.run(main.slack_send_cases(main.SendCasesRequest(region='TR', cases=cases, operation='payout', mention_users=['@testuser1'])))
+        parents = [c.args[2] for c in sender.call_args_list if not c.kwargs.get('thread_ts')]
+        self.assertEqual(parents, ['@testuser1 Просьба провести тест выплаты.\nНазвание кейса',
+                                   '@testuser1 Просьба провести тест выплаты.\nБез поля'])
+
     def test_invalid_mentions_do_not_send(self):
         sender=AsyncMock()
         with patch.object(storage,'get_slack_token',return_value='test-only'), patch.object(main,'get_slack_route',return_value=('C_TEST',[])), patch.object(main,'post_message',sender):

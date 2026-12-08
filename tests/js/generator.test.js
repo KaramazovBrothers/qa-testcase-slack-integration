@@ -209,25 +209,31 @@ test('underpayment is checked twice: -1% and -15% of the requested sum', () => {
   prepare();
   set('amountChange', 'yes');
   set('amount', '1000');
-  set('underRequest', '1000');
-  // The first case keeps the editable field, so pin it to the same 990 the
-  // -1% rule would produce and assert the second case computes 850.
+  // Each scenario has its own paid amount; the request stays the full sum, so
+  // the case is an underpayment and not a plain deposit.
+  set('underRequest', '990');
   set('underPaid', '990');
+  set('underRequest15', '1000');
+  set('underPaid15', '850');
   const unders = generateCases().filter((item) => item.title.includes('недоплата'));
   assert.equal(unders.length, 2, 'two underpayment cases');
   const paid = (item) => Number(/оплату на сумму (\d+)/.exec(item.text)[1]);
   assert.deepEqual(unders.map(paid), [990, 850]);
+  // Both ask for the full amount, or Slack/cashier would see a reduced request.
+  for (const item of unders) assert.match(item.text, /Sum: 1000 /);
   // The second one names the percentage, or the two cases look identical.
-  assert.ok(unders[1].title.includes('-15%'));
-  assert.ok(!unders[0].title.includes('-15%'));
+  assert.ok(unders[1].title.includes('15%'));
+  assert.ok(!unders[0].title.includes('15%'));
 });
 
 test('underpayment amounts stay integers and never reach zero', () => {
   prepare();
   set('amountChange', 'yes');
   set('amount', '10');
-  set('underRequest', '10');
+  set('underRequest', '9');
   set('underPaid', '9');
+  set('underRequest15', '10');
+  set('underPaid15', '8');
   const unders = generateCases().filter((item) => item.title.includes('недоплата'));
   const paid = unders.map((item) => Number(/оплату на сумму (\d+)/.exec(item.text)[1]));
   // 10 - 15% = 8.5 -> 8: a round-up would remove the underpayment.
@@ -235,16 +241,17 @@ test('underpayment amounts stay integers and never reach zero', () => {
   assert.ok(paid.every((value) => Number.isInteger(value) && value > 0));
 });
 
-test('the editable underpayment field wins for the first case', () => {
+test('both underpayment fields stay editable', () => {
   prepare();
   set('amountChange', 'yes');
   set('amount', '1000');
-  set('underRequest', '1000');
+  set('underRequest', '990');
   set('underPaid', '975');
+  set('underRequest15', '1000');
+  set('underPaid15', '700');
   const unders = generateCases().filter((item) => item.title.includes('недоплата'));
   const paid = unders.map((item) => Number(/оплату на сумму (\d+)/.exec(item.text)[1]));
-  assert.equal(paid[0], 975, 'the typed amount is used as is');
-  assert.equal(paid[1], 850, 'the computed -15% ignores the typed amount');
+  assert.deepEqual(paid, [975, 700], 'typed amounts are used as is');
 });
 
 test('wallet cards get a case where the sum is above the card balance', () => {
@@ -285,12 +292,18 @@ test('the app shell gets the underpayment and WebView the overpayment', () => {
     assert.ok(list.some((item) => /успешный депозит/.test(item.title)),
       `${JSON.stringify(values)}: the ordinary flow must stay`);
     const unders = list.filter((item) => item.title.includes('недоплата'));
-    assert.equal(unders.length, 2, `${JSON.stringify(values)}: two underpayments`);
+    // One -1% case always; the -15% case exists only in the cashier matrix,
+    // because a wallet has no app shell to carry the second scenario.
+    assert.equal(unders.filter((item) => item.title.includes('1%')).length, 1,
+      `${JSON.stringify(values)}: exactly one -1% case`);
+    const walletMatrix = values.wallet === 'apple' || values.wallet === 'google';
+    assert.equal(unders.filter((item) => item.title.includes('15%')).length,
+      walletMatrix ? 0 : 1, `${JSON.stringify(values)}: -15% only for cashier cases`);
     assert.ok(new Set(platforms).size >= 2, 'coverage is not lost');
   }
 });
 
-test('the app shell gets the underpayment and WebView the overpayment', () => {
+test('native app underpays 1%, WebView 15%, desktop overpays', () => {
   const titlesFor = (license) => {
     prepare({ license });
     // The panel refreshes app shells on licence change; the tests do it here.
@@ -300,20 +313,19 @@ test('the app shell gets the underpayment and WebView the overpayment', () => {
   };
   for (const license of ['com', 'pinco']) {
     const titles = titlesFor(license);
-    const native = titles.find((title) => title.startsWith('Нативное приложение'));
-    const webview = titles.find((title) => title.startsWith('WebView'));
-    assert.match(native, /недоплата/, `${license}: native must be underpayment`);
-    assert.match(webview, /переплата/, `${license}: WebView must be overpayment`);
+    assert.ok(titles.includes('Нативное приложение - недоплата 1%'), `${license}: native -1%`);
+    assert.ok(titles.includes('WebView - недоплата 15%'), `${license}: WebView -15%`);
+    assert.ok(titles.some((title) => title.includes('переплата')), `${license}: a desktop overpayment`);
   }
-  // Zazino has no WebView build: the native app gets the underpayment and the
-  // PWA shell the overpayment.
+  // Zazino has no WebView build: the PWA shell carries the -15% case.
   const zazino = titlesFor('zazino');
-  assert.match(zazino.find((title) => title.startsWith('Нативное приложение')), /недоплата/);
-  assert.match(zazino.find((title) => title.startsWith('PWA приложение')), /переплата/);
-  // A licence without app shells falls back to browsers: one over, one under.
+  assert.ok(zazino.includes('Нативное приложение - недоплата 1%'));
+  assert.ok(zazino.includes('PWA приложение - недоплата 15%'));
+  // A licence without app shells falls back to browsers: both underpayments
+  // and the overpayment still exist.
   const plain = titlesFor('kz');
   assert.ok(plain.some((title) => title.includes('переплата')), 'over case expected');
-  assert.ok(plain.some((title) => title.includes('недоплата')), 'under case expected');
+  assert.equal(plain.filter((title) => title.includes('недоплата')).length, 2, 'both underpayments');
 });
 
 test('the app shell keeps the underpayment in the amount-change matrix', () => {
@@ -322,10 +334,27 @@ test('the app shell keeps the underpayment in the amount-change matrix', () => {
   set('amountChange', 'yes');
   const list = generateCases();
   // The public case shape has no `kind`; the platform and title carry it.
-  const under = list.find((item) => item.title.includes('недоплата'));
+  const under1 = list.find((item) => item.title.includes('недоплата 1%'));
+  const under15 = list.find((item) => item.title.includes('недоплата 15%'));
+  assert.match(under1.text, /Platform: Нативное приложение/);
+  assert.match(under15.text, /Platform: WebView/);
+  // The overpayment belongs to the desktop flow, not to the first browser.
   const over = list.find((item) => item.title.includes('переплата'));
-  assert.match(under.text, /Platform: Нативное приложение/);
-  assert.match(over.text, /Platform: WebView/);
+  assert.match(over.text, /Platform: Desktop/);
+});
+
+test('underpayment fields are recalculated when the form is restored', () => {
+  // A region/UI refresh must not keep values typed for another amount.
+  prepare({ amount: '1000', amountChange: 'yes' });
+  updateUI();
+  assert.equal(get('underPaid').value, '990');
+  assert.equal(get('underRequest15').value, '1000');
+  assert.equal(get('underPaid15').value, '850');
+  set('amount', '200');
+  updateUI();
+  assert.equal(get('underPaid').value, '198');
+  assert.equal(get('underRequest15').value, '200');
+  assert.equal(get('underPaid15').value, '170');
 });
 
 test('placeholders are preserved for the operator', () => {

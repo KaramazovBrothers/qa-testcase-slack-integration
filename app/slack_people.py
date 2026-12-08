@@ -11,6 +11,8 @@ before and the name simply stays unknown until a later refresh succeeds.
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import asyncio
+
 import httpx
 
 from app import storage
@@ -127,6 +129,27 @@ async def resolve(token: Optional[str], member_id: str, *, refresh: bool = False
     if not name:
         return stored
     # Do not overwrite a name the user typed; only fill a blank one.
+    remember(member_id, stored or name, from_slack=not stored)
+    return stored or name
+
+
+def name_for(member_id: str, user_id: int) -> str:
+    """Name of a reply author, read without blocking the workspace.
+
+    The directory wins. A person who never appeared in it (a tester who only
+    writes in a thread) is looked up in Slack once and remembered, so the same
+    id does not show up bare on every load. Any failure keeps the id alone.
+    """
+    stored = cached(member_id)
+    if stored and not is_stale(member_id):
+        return stored
+    token = storage.get_slack_token(user_id)
+    if not token:
+        return stored or ""
+    user = asyncio.run(fetch_user(token, member_id))
+    name = display_name(user) if user else ""
+    if not name:
+        return stored or ""
     remember(member_id, stored or name, from_slack=not stored)
     return stored or name
 

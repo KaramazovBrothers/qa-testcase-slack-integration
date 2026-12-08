@@ -93,6 +93,7 @@ export function generatePayoutCases() {
 
 export const amountInputIds = [
   'amount', 'overRequest', 'overPaid', 'underRequest', 'underPaid',
+  'underRequest15', 'underPaid15',
   'usdAmount', 'usdUnderRequest', 'usdUnderPaid', 'usdOverRequest', 'usdOverPaid',
   'payoutAmount', 'payoutFeeAmount',
 ];

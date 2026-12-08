@@ -10,7 +10,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -174,15 +174,19 @@ class SendOrderTests(EngineTestCase):
             return {"ok": True, "ts": f"1700000000.00000{len(calls)}", "channel": channel}
 
         uploaded_bytes = {}
+        uploaded_comment = {}
 
-        async def fake_upload(token, channel, filename, content, *, thread_ts=None,
-                              initial_comment=""):
-            calls.append(("upload", filename))
-            uploaded_bytes["content"] = content
-            return {"ok": True, "files": [{"id": "F1"}]}
+        async def fake_upload(token, channel, files, *, thread_ts=None, initial_comment=""):
+            calls.append(("upload", ",".join(name for name, _ in files)))
+            uploaded_bytes["content"] = files[0][1]
+            uploaded_comment["text"] = initial_comment
+            ts = f"1700000000.00000{len(calls)}"
+            return {"ok": True, "files": [{"id": "F1", "ts": ts}]}
 
         with patch.object(main, "post_message", side_effect=fake_post), \
-                patch.object(main, "upload_file", side_effect=fake_upload), \
+                patch.object(main.slack_client, "upload_files", side_effect=fake_upload), \
+                patch.object(main, "thread_message_ts",
+                             AsyncMock(return_value="1700000000.000003")), \
                 patch.object(main.slack_history, "resolve_permalink",
                              side_effect=lambda *a, **k: {"send_id": 1}):
             response = self.client.post("/slack/send-cases", json={
@@ -192,9 +196,15 @@ class SendOrderTests(EngineTestCase):
             })
         self.assertEqual(response.status_code, 200, response.text)
         kinds = [kind for kind, _ in calls]
-        self.assertEqual(kinds, ["post", "post", "upload", "post"])
+        # The picture rides on the case body: no extra thread message that
+        # would read as a new answer. The note still has a message of its own.
+        self.assertEqual(kinds, ["post", "upload", "post"])
+        self.assertEqual(uploaded_comment["text"], "Case\n\nBody")
         # Slack gets the small copy, so a screenshot cannot fill the thread.
-        self.assertEqual(calls[2][1], f"method-{image['id']}.png")
+        self.assertTrue(calls[1][1].startswith(f"method-{image['id']}"))
+        # The upload answer has no top-level `ts`: the message it created is
+        # named only by the file entry, which is what gets acknowledged.
+        self.assertEqual(response.json()["deliveries"][0].get("send_id"), 1)
         from PIL import Image
         with Image.open(io.BytesIO(uploaded_bytes["content"])) as sent:
             # Exactly the target box: Slack shows the picture at its own size.

@@ -20,7 +20,8 @@ from pydantic import BaseModel, Field, field_validator
 from typing import Literal
 from app.mentions import normalize_mentions, format_mentions
 
-from app.slack_client import post_message, upload_file
+from app import slack_client
+from app.slack_client import post_message, thread_message_ts
 from app.slack_client import SlackTokenRejected
 from app import webview_apk
 from app.slack_oauth import build_authorize_url, exchange_code
@@ -404,7 +405,11 @@ async def slack_send_cases(payload: SendCasesRequest, user_id: CurrentUserId = s
     thread_ts_values: list[str] = []
 
     for case in payload.cases:
-        case_request = case.request_text.strip() if case.request_text is not None else "\n".join(part for part in [request_text, case.title] if part)
+        # A case without its own request still pings the tester with the same
+        # wording: the notice is a fixed two lines, never just the bare title.
+        case_request = case.request_text.strip() if case.request_text is not None else ""
+        if not case_request:
+            case_request = "\n".join(part for part in [request_text, case.title] if part)
         parent_text = " ".join(part for part in [mentions, case_request] if part)
         parent = await slack_call(post_message(user_token, channel_id, parent_text or case.title), user_id)
         thread_ts = parent.get("ts")
@@ -412,31 +417,50 @@ async def slack_send_cases(payload: SendCasesRequest, user_id: CurrentUserId = s
             raise HTTPException(status_code=500, detail="Slack did not return parent message ts")
 
         message = f"{case.title}\n\n{case.text}"
-        posted_case = await slack_call(post_message(user_token, channel_id, message, thread_ts=thread_ts), user_id)
+        # Body, picture and the WebView build are one thread message: one
+        # `completeUploadExternal` call with every file and the case body as its
+        # comment. Separate uploads opened extra thread entries that read as new
+        # answers, and Slack cannot attach a file to an already posted message.
+        picture = pictures.get(case.image_id) if case.image_id else None
+        files = []
+        if picture is not None:
+            # A full-page screenshot would take over the thread; the picture is
+            # only a hint of what the method looks like, so it goes out small.
+            thumb = case_images.for_slack(picture)
+            files.append((thumb["filename"], thumb["content"]))
+        build = webview_apk.read_apk(case.licence) if case.licence else None
+        if build:
+            files.append((build["filename"], build["content"]))
+        if files:
+            posted = await slack_call(slack_client.upload_files(
+                user_token, channel_id, files,
+                thread_ts=thread_ts, initial_comment=message,
+            ), user_id)
+            # files.completeUploadExternal answers with the files it shared and
+            # never with the message `ts`, so the body it just posted is found
+            # in the thread by its own first line.
+            case_ts = await slack_call(
+                thread_message_ts(user_token, channel_id, thread_ts, message), user_id)
+            preview = {"channel": channel_id, "ts": case_ts}
+        else:
+            posted = await slack_call(post_message(user_token, channel_id, message, thread_ts=thread_ts), user_id)
+            preview = posted
+        case_ts = preview.get("ts")
         if case.case_ids:
             # Commit channel/ts before lookup (or the optional instructions reply).
             # `thread_ts` is what Slack sends back on every reply in this thread.
             send_id = slack_history.record_send(
-                case.case_ids, posted_case, user_id, thread_ts=thread_ts, own_ts=[thread_ts],
+                case.case_ids, preview, user_id, thread_ts=thread_ts,
+                own_ts=[thread_ts] + ([case_ts] if case_ts else []),
             )
             delivery = await slack_history.resolve_permalink(user_token, send_id, user_id)
             deliveries.append({**delivery, "case_ids": list(dict.fromkeys(case.case_ids))})
 
-        # The picture comes immediately after the case body: the reader sees the
-        # case, then what the method looks like, before any extra instructions.
-        if case.image_id:
-            picture = pictures[case.image_id]
-            # A full-page screenshot would take over the thread; the picture is
-            # only a hint of what the method looks like, so it goes out small.
-            thumb = case_images.for_slack(picture)
-            uploaded_image = await slack_call(upload_file(
-                user_token, channel_id, thumb["filename"], thumb["content"],
-                thread_ts=thread_ts,
-            ), user_id)
-            if case.case_ids:
-                # Our own attachment must not be stored as a tester's reply.
-                for file in uploaded_image.get("files") or []:
-                    slack_history.append_own_message(send_id, file.get("id"), user_id)
+        if files and case.case_ids:
+            # The shared files belong to our own message; their ids keep the
+            # upload from coming back as a tester's reply.
+            for file in posted.get("files") or []:
+                slack_history.append_own_message(send_id, file.get("id"), user_id)
 
         if case.comment.strip():
             posted_note = await slack_call(post_message(
@@ -448,18 +472,6 @@ async def slack_send_cases(payload: SendCasesRequest, user_id: CurrentUserId = s
                 # Our own note must not come back as a "reply".
                 slack_history.append_own_message(send_id, posted_note.get("ts"), user_id)
 
-        if case.licence:
-            build = webview_apk.read_apk(case.licence)
-            if build:
-                uploaded = await slack_call(upload_file(
-                    user_token, channel_id, build["filename"], build["content"],
-                    thread_ts=thread_ts,
-                    initial_comment=f"APK WebView ({case.licence}) · загружен {build['uploaded_at'][:10]}",
-                ), user_id)
-                if case.case_ids:
-                    # The attached file is ours; do not read it back as a reply.
-                    for file in uploaded.get("files") or []:
-                        slack_history.append_own_message(send_id, file.get("id"), user_id)
         thread_ts_values.append(thread_ts)
         sent += 1
 

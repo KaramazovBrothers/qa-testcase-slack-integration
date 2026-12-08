@@ -1,6 +1,6 @@
 import { $, checked, state } from '../store.js';
 import { translate, localise } from '../translations/translations.js';
-import { amountInputIds, generateCases, validAmountInput } from '../cases/index.js';
+import { amountInputIds, generateCases, validAmountInput, syncUnderpayments } from '../cases/index.js';
 import { renderCases, caseCopyText, copyText, markedCases, markedCards } from '../cases/render.js';
 import { updatePayoutAmount, updateUI } from '../cases/payout.js';
 import { refreshLanguage } from './language.js';
@@ -189,6 +189,9 @@ export function bindEvents() {
 
   $('payoutFeeAmount').addEventListener('input', () => { state.payoutFeeManual = true; });
   $('payoutAmount').addEventListener('input', () => { updatePayoutAmount(); });
+  // Both underpayments follow the requested sum; the fields stay editable.
+  $('amount').addEventListener('input', () => { syncUnderpayments(false); });
+  $('usdAmount').addEventListener('input', () => { syncUnderpayments(true); });
   $('generate').addEventListener('click', generate);
 
   $('sendSlack').addEventListener('click', () => sendCasesToSlack());

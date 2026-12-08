@@ -19,6 +19,11 @@ QAHELPER_TEST_DATABASE_URL="${QAHELPER_TEST_DATABASE_URL:-postgresql:///qahelper
 echo "==> frontend unit tests"
 npm test
 
+# Every input combination, not only the locked examples: a change to one
+# scenario must not break another one or produce a broken case.
+echo "==> generator matrix (all input combinations)"
+node scripts/check_generator_matrix.mjs
+
 echo "==> every source module loads"
 for file in $(find static-src -name '*.js' | sort); do
   spec="./${file#static-src/}"

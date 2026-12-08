@@ -21,6 +21,7 @@ SELECTS = {'integration': {'HPP','H2H','payout'}, 'license': {'pinco','com','zaz
            'qrScanner': {'camera','app','both'}, 'qrMobile': {'button','download'}}
 CHECKS = {'returnToCashier','receipt','oneClick','qr','timer','cancel'}
 AMOUNTS = {'amount','payoutAmount','payoutFeeAmount','overRequest','overPaid','underRequest','underPaid',
+           'underRequest15','underPaid15',
            'usdAmount','usdUnderRequest','usdUnderPaid','usdOverRequest','usdOverPaid'}
 TEXTS = {'site','method','nativeMethod','account','login','password','usdAccount','usdLogin','usdPassword'}
 
@@ -192,26 +193,31 @@ def attach_replies(db, cases):
     attach_reply_authors(db, [r for case in cases for r in case['slack_replies']])
 
 
-def attach_reply_authors(db, replies):
+def attach_reply_authors(db, replies, user_id=storage.LOCAL_USER_ID):
     """Name the author of each reply, like the Slack panel does.
 
     A reply only records the member id. The shared directory already holds the
     display names that the "people for tags" panel uses, so the reply borrows
-    the same name instead of showing `U07M5PF0VCN`. A name Slack reported with
-    the message itself wins over the directory: it is what the channel showed.
+    the same name instead of showing `U07M5PF0VCN`. A member who never joined
+    that directory is asked of Slack once, so a tester writing in the thread is
+    named too. A name Slack reported with the message itself wins over both.
     """
     if not replies:
         return
-    authors = sorted({reply.get('author_id') for reply in replies if reply.get('author_id')})
-    if not authors:
-        return
-    placeholders = ','.join('?' for _ in authors)
-    names = {row['slack_user_id']: row['name'] for row in db.execute(
-        f"SELECT slack_user_id, name FROM slack_people WHERE slack_user_id IN ({placeholders})"
-        f" AND coalesce(name,'') <> ''", (tuple(authors)))}
+    from app import slack_people
+    names = {}
     for reply in replies:
-        name = (reply.get('author_name') or '').strip() or names.get(reply.get('author_id')) or ''
-        reply['author_name'] = name
+        override = (reply.get('author_name') or '').strip()
+        if override:
+            reply['author_name'] = override
+            continue
+        member_id = reply.get('author_id')
+        if not member_id:
+            reply['author_name'] = ''
+            continue
+        if member_id not in names:
+            names[member_id] = slack_people.name_for(member_id, user_id)
+        reply['author_name'] = names[member_id]
 
 
 def get_set(db, task_id, set_id, user_id=storage.LOCAL_USER_ID):
@@ -273,7 +279,7 @@ def update_reply_read(task_id: int, set_id: int, case_id: int, payload: ReplyRea
             slack_stream.file_event({'type': 'read-state', 'thread_id': thread_id,
                                      'event_id': str(uuid4())}, db=db)
         replies = slack_events.replies_for_case(db, case_id)
-        attach_reply_authors(db, replies)
+        attach_reply_authors(db, replies, user_id)
         return replies
 
 
@@ -553,7 +559,7 @@ def read_slack_replies(task_id: int, set_id: int, case_id: int, user_id: Current
         require(db,'case_sets',set_id,'AND task_id=?',(task_id,))
         require(db,'test_cases',case_id,'AND set_id=?',(set_id,))
         replies = replies_for_case(db, case_id)
-        attach_reply_authors(db, replies)
+        attach_reply_authors(db, replies, user_id)
         return replies
 
 

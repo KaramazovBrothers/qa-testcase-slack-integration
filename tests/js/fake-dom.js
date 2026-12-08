@@ -79,6 +79,8 @@ export function resetForm(values = {}) {
     overPaid: '120',
     underRequest: '90',
     underPaid: '80',
+    underRequest15: '100',
+    underPaid15: '85',
     usdAmount: '50',
     usdOverRequest: '60',
     usdUnderRequest: '40',
@@ -95,7 +97,7 @@ export function resetForm(values = {}) {
     makeElement(id, '', 'checkbox');
   }
   for (const id of ['walletWrap', 'amountChangeWrap', 'amountWrap', 'underPaidWrap',
-    'underRequestWrap', 'overWrap', 'overRequestWrap', 'depositFeatures', 'payoutAmountWrap',
+    'underRequestWrap', 'underRequest15Wrap', 'underPaid15Wrap', 'overWrap', 'overRequestWrap', 'depositFeatures', 'payoutAmountWrap',
     'payoutFeeAmountWrap', 'payoutHint', 'walletSettings', 'nativeMethodWrap', 'usdOverWrap',
     'usdUnderWrap', 'usdOverRequestWrap', 'usdUnderRequestWrap', 'comBox', 'qrSettings',
     'regionInfo', 'cardNetworkWrap', 'googleMethodModeWrap', 'googleMethodHint',

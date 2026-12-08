@@ -328,6 +328,7 @@ function generatePayoutCases() {
 
 const amountInputIds = [
   'amount', 'overRequest', 'overPaid', 'underRequest', 'underPaid',
+  'underRequest15', 'underPaid15',
   'usdAmount', 'usdUnderRequest', 'usdUnderPaid', 'usdOverRequest', 'usdOverPaid',
   'payoutAmount', 'payoutFeeAmount',
 ];
@@ -374,6 +375,40 @@ function invokeWalletCases(wallet) {
  *  - platform coverage counters reset on every generation;
  *  - a receipt adds valid/invalid/no-receipt variants without dropping cases.
  */
+
+/**
+ * Both underpayments derived from the requested sum: -1% and -15%.
+ *
+ * Integers only: the amount is floored, so a small request still produces a
+ * real underpayment (10 -> 9.9 -> 9, never 10). One unit is the floor, so a
+ * tiny or placeholder amount never yields zero or a negative value.
+ */
+function underpaidAmounts(requestSum) {
+  const requested = Number(requestSum);
+  if (!Number.isFinite(requested) || requested <= 0) return null;
+  const cut = (percent) => Math.max(1, Math.floor(requested - (requested * percent) / 100));
+  return { onePercent: cut(1), fifteenPercent: cut(15) };
+}
+
+/**
+ * Fill the underpayment fields when the request sum changes.
+ *
+ * The -1% case keeps the lower request (the cashier must see an underpayment),
+ * the -15% case asks for the full sum and pays less. Every field stays
+ * editable: the operator can overwrite any value after the calculation.
+ */
+function syncUnderpayments(usd = false) {
+  const source = usd ? val('usdAmount', 'USD_AMOUNT') : val('amount', 'AMOUNT');
+  const sums = underpaidAmounts(source);
+  if (!sums) return;
+  $(usd ? 'usdUnderRequest' : 'underRequest').value = String(sums.onePercent);
+  $(usd ? 'usdUnderPaid' : 'underPaid').value = String(sums.onePercent);
+  if (!usd) {
+    $('underRequest15').value = source;
+    $('underPaid15').value = String(sums.fifteenPercent);
+  }
+}
+
 function generateWalletCases(wallet) {
   $('message').textContent = '';
   const region = currentRegion();
@@ -397,10 +432,8 @@ function generateWalletCases(wallet) {
    * tiny or placeholder amount never yields zero or a negative value.
    */
   function underpaidSums(requestSum) {
-    const requested = Number(requestSum);
-    if (!Number.isFinite(requested) || requested <= 0) return null;
-    const cut = (percent) => Math.max(1, Math.floor(requested - (requested * percent) / 100));
-    return [cut(1), cut(15)];
+    const sums = underpaidAmounts(requestSum);
+    return sums ? [sums.onePercent, sums.fifteenPercent] : null;
   }
 
   function pay(steps, platform, paid, currency, card) {
@@ -441,17 +474,23 @@ function generateWalletCases(wallet) {
     }
   }
 
-  function add(platform, kind, usd = false, paidOverride = null, underLabel = '') {
+  function add(platform, kind, usd = false, underLabel = '') {
     const card = !wallet ? ''
       : $('cardNetwork').value === 'both'
         ? (cases.length === 0 ? 'Visa' : 'Mastercard')
         : $('cardNetwork').value === 'visa' ? 'Visa' : 'Mastercard';
 
+    // The two underpayments have their own request/paid pair: the -1% case
+    // requests the full sum and pays 1% less, the -15% case does the same at
+    // 15%. A lower request would make the case a plain deposit, not an
+    // underpayment.
+    const minor = kind === 'under15';
+    const underPaidId = minor ? 'underPaid15' : 'underPaid';
     let sum = amount;
     if (kind === 'over') {
       sum = val(usd ? 'usdOverRequest' : 'overRequest', usd ? 'USD_OVER_REQUEST_AMOUNT' : 'OVER_REQUEST_AMOUNT');
-    } else if (kind === 'under') {
-      sum = val(usd ? 'usdUnderRequest' : 'underRequest', usd ? 'USD_UNDER_REQUEST_AMOUNT' : 'UNDER_REQUEST_AMOUNT');
+    } else if (kind === 'under' || kind === 'under15') {
+      sum = val(usd ? 'usdAmount' : 'amount', usd ? 'USD_AMOUNT' : 'AMOUNT');
     } else if (usd) {
       sum = val('usdAmount', 'USD_AMOUNT');
     }
@@ -459,10 +498,9 @@ function generateWalletCases(wallet) {
 
     let paid = sum;
     if (kind === 'over') paid = val(usd ? 'usdOverPaid' : 'overPaid', usd ? 'USD_OVERPAY_ACTUAL_AMOUNT' : 'OVERPAY_ACTUAL_AMOUNT');
-    // An explicit amount wins: the second underpayment is computed from the
-    // requested sum, the field stays editable for the first one.
-    if (kind === 'under') paid = paidOverride != null ? String(paidOverride)
-      : val(usd ? 'usdUnderPaid' : 'underPaid', usd ? 'USD_UNDERPAY_ACTUAL_AMOUNT' : 'UNDERPAY_ACTUAL_AMOUNT');
+    // Every underpayment reads its own pair; both stay editable in the form.
+    if (kind === 'under' || kind === 'under15') paid = val(usd ? 'usdUnderPaid' : underPaidId,
+      usd ? 'USD_UNDERPAY_ACTUAL_AMOUNT' : 'UNDERPAY_ACTUAL_AMOUNT');
 
     const steps = baseSteps(platform, usd, kind === 'balance');
     // Where the provider page has just opened: the cashier-return precheck
@@ -525,10 +563,10 @@ function generateWalletCases(wallet) {
       pay(steps, platform, paid, currency, card);
     }
 
-    if (kind === 'over' || kind === 'under') {
+    if (kind === 'over' || kind === 'under' || kind === 'under15') {
       steps.push('Фактическая сумма должна быть ' + (kind === 'over' ? 'больше' : 'меньше') + ' суммы заявки.');
     }
-    if (underLabel) {
+    if (kind === 'under' || kind === 'under15') {
       // Say the exact amount once: the tester must not recompute the percentage.
       steps.push('Фактическая сумма недоплаты: ' + paid + ' ' + currency + '.');
     }
@@ -562,7 +600,8 @@ function generateWalletCases(wallet) {
     const titles = {
       regular: 'успешный депозит',
       over: 'переплата',
-      under: 'недоплата',
+      under: 'недоплата 1%',
+      under15: 'недоплата 15%',
       balance: 'сумма больше баланса карты',
       expiry: 'оплата после окончания таймера',
       before: 'отмена, затем оплата',
@@ -575,7 +614,7 @@ function generateWalletCases(wallet) {
 
     cases.push({
       title: (wallet ? wallet + ' / ' + card + ' - ' : '') + platform + ' - ' + (usd ? 'USD + ' : '') + titles[kind]
-        + (kind === 'under' && underLabel ? ' ' + underLabel : '')
+        + ((kind === 'under' && underLabel) ? ' ' + underLabel : '')
         + (paymentFeature ? ' + ' + paymentFeature : ''),
       platform, sum: balance ?? sum, currency, usd, steps, pre, receiptIndex, providerIndex, kind, card, underLabel,
     });
@@ -589,21 +628,24 @@ function generateWalletCases(wallet) {
   // left does it become an extra case on the first browser. It never reuses
   // the platform that already carries the -1% case: that would duplicate the
   // same scenario on one platform instead of widening coverage.
+  // -15% only needs a platform when no app shell carries it: with a WebView
+  // (or PWA) licence the shell already shows the second underpayment.
   function addSecondUnderpayment(usd) {
-    const sums = underpaidSums(val(usd ? 'usdUnderRequest' : 'underRequest', usd ? 'USD_UNDER_REQUEST_AMOUNT' : 'UNDER_REQUEST_AMOUNT'));
-    if (!sums) return;
+    if (cases.some((item) => item.kind === 'under15')) return;
     const hasUnder = (platform) => cases.some((item) => item.platform === platform
-      && (item.kind === 'under' || item.kind === 'over'));
+      && (item.kind === 'under' || item.kind === 'under15' || item.kind === 'over'));
     const platform = browsers.find((item) => !used.has(item))
       || browsers.find((item) => !hasUnder(item))
-      || browsers.find((item) => !cases.some((entry) => entry.platform === item && entry.kind === 'under'))
+      || browsers.find((item) => !cases.some((entry) => entry.platform === item && (entry.kind === 'under' || entry.kind === 'under15')))
       || browsers[0];
-    add(platform, 'under', usd, sums[1], '(-15%)');
+    add(platform, 'under15', usd, '(-15%)');
   }
 
   if (wallet) {
     browsers.forEach((platform) => add(platform, 'regular'));
     if (change) {
+      // Android is the desktop-less platform here; the cashier overpayment
+      // needs an editable amount and takes the browser flow.
       add(browsers[0], 'over', com);
       add(browsers[1], 'under');
     } else if (com) {
@@ -620,25 +662,25 @@ function generateWalletCases(wallet) {
   } else {
     add(browsers[0], 'regular');
     const apps = licenseApps();
-    // Amount-change scenarios: the browser fallback keeps the legacy order
-    // (over, then under); the native app shell gets the underpayment and the
-    // WebView (or the PWA shell, for licences without a WebView) the
-    // overpayment - the opposite of the earlier matrix, as testers asked.
+    // Amount-change scenarios: the native app pays 1% less, the WebView 15%
+    // less, and the desktop (or the PWA shell when there is no desktop flow)
+    // overpays. The underpayment is the only type that goes to an app shell.
     const shells = {};
     if (apps.native) shells[PLATFORM_NATIVE] = 'regular';
     if (apps.pwa) shells[PLATFORM_PWA] = 'regular';
     if (apps.webview) shells[PLATFORM_WEBVIEW] = 'regular';
     const shellsInOrder = Object.keys(shells);
-    const underPlatform = apps.native ? PLATFORM_NATIVE : apps.pwa ? PLATFORM_PWA : null;
-    const overPlatform = apps.webview ? PLATFORM_WEBVIEW : apps.pwa ? PLATFORM_PWA : null;
-    if (change && !underPlatform) add(browsers[0], 'over', com);
+    // -1% needs a real native app; without one a browser carries it.
+    const underPlatform = apps.native ? PLATFORM_NATIVE : null;
+    if (change && !underPlatform) add(browsers[0], 'under', com);
     else if (change) shells[underPlatform] = 'under';
     else if (com) add(underPlatform || browsers[0], 'regular', true);
-    if (change && overPlatform && overPlatform !== underPlatform) {
-      // The overpayment takes the other app shell; with only one shell the
-      // first browser carries it, so WebView/PWA still gets an ordinary flow.
-      if (shells[overPlatform]) shells[overPlatform] = 'over';
-      else add(browsers[0], 'over', com);
+    if (change) {
+      // -15% goes to the WebView when the licence has one; otherwise the PWA
+      // shell stands in for it. The overpayment belongs to the desktop flow.
+      const minorPlatform = apps.webview ? PLATFORM_WEBVIEW : apps.pwa ? PLATFORM_PWA : null;
+      if (minorPlatform) shells[minorPlatform] = 'under15';
+      add(browsers.find(isDesktop) || browsers[0], 'over', com);
     }
 
     const scenarios = [];
@@ -653,7 +695,9 @@ function generateWalletCases(wallet) {
     shellsInOrder.forEach((platform) => add(platform, shells[platform]));
   }
 
-  if (change) addSecondUnderpayment(com && !wallet);
+  // Only the cashier matrix splits -1%/-15% between app shells. A wallet has no
+  // app shell, so it keeps the single -1% case the wallet rules produce.
+  if (change && !wallet) addSecondUnderpayment(com && !wallet);
 
   // One case checks the button: repeating it on every platform tests the same
   // behaviour several times and used to add a duplicate case of its own.
@@ -679,10 +723,11 @@ function generateWalletCases(wallet) {
     // Keep underpayment with a valid receipt; assign the overpayment to the
     // no-receipt flow. `under`/`over` follow the app (under) / WebView (over)
     // split above, so the same platform keeps the same scenario type.
-    const without = eligible.find((item) => item.kind === 'under') || eligible.find((item) => item.kind === 'regular');
+    const without = eligible.find((item) => item.kind === 'under' || item.kind === 'under15')
+      || eligible.find((item) => item.kind === 'regular');
     const invalid = eligible.find((item) => item !== without && item.kind === 'regular' && isDesktop(item.platform) && !item.usd)
       || eligible.find((item) => item !== without && item.kind === 'regular' && !item.usd)
-      || eligible.find((item) => item !== without && item.kind !== 'under');
+      || eligible.find((item) => item !== without && item.kind !== 'under' && item.kind !== 'under15');
     eligible.forEach((item) => {
       if (item === without) {
         // Remove form confirmation and waiting: return to cashdesk without a receipt.
@@ -849,9 +894,14 @@ function updateUI() {
   $('usdUnderRequestWrap').classList.toggle('hidden', !amountChange);
 
   const payout = integration === 'payout';
+  // The -15% pair belongs to the cashier matrix: a wallet has no app shells to
+  // carry it, so the wallet form keeps the -1% pair alone.
+  const walletMatrix = !!wallet;
   ['walletWrap', 'amountChangeWrap', 'amountWrap', 'underPaidWrap', 'underRequestWrap',
     'overWrap', 'overRequestWrap', 'depositFeatures']
     .forEach((id) => $(id).classList.toggle('hidden', payout));
+  ['underPaid15Wrap', 'underRequest15Wrap']
+    .forEach((id) => $(id).classList.toggle('hidden', payout || walletMatrix));
   ['payoutAmountWrap', 'payoutFeeAmountWrap', 'payoutHint']
     .forEach((id) => $(id).classList.toggle('hidden', !payout));
 
@@ -861,6 +911,11 @@ function updateUI() {
       .forEach((id) => $(id).classList.add('hidden'));
     $('regionInfo').textContent = translate('Валюта:') + ' ' + region.currency + ' · Device: any';
     updatePayoutAmount();
+  } else {
+    // A restored form (another region, another task, a reload) must not keep
+    // stale underpayments: they belong to the amount currently in the field.
+    syncUnderpayments(false);
+    syncUnderpayments(true);
   }
 }
 
@@ -1400,6 +1455,9 @@ function bindEvents() {
 
   $('payoutFeeAmount').addEventListener('input', () => { state.payoutFeeManual = true; });
   $('payoutAmount').addEventListener('input', () => { updatePayoutAmount(); });
+  // Both underpayments follow the requested sum; the fields stay editable.
+  $('amount').addEventListener('input', () => { syncUnderpayments(false); });
+  $('usdAmount').addEventListener('input', () => { syncUnderpayments(true); });
   $('generate').addEventListener('click', generate);
 
   $('sendSlack').addEventListener('click', () => sendCasesToSlack());

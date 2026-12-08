@@ -7,6 +7,7 @@
   "scripts": {
     "build": "python3 scripts/build_static.py",
     "build:check": "python3 scripts/build_static.py --check",
+    "check:matrix": "node scripts/check_generator_matrix.mjs",
     "test": "node --test tests/js/*.test.js",
     "test:parity": "node tests/js/parity-with-legacy.mjs \"$LEGACY_GENERATOR\"",
     "test:features": "node tests/js/feature-parity.mjs \"$LEGACY_GENERATOR\""

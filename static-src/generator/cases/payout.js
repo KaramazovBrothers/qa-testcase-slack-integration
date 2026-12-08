@@ -2,6 +2,7 @@ import { $, checked, state } from '../store.js';
 import { translate } from '../translations/translations.js';
 import { licenseApps, walletName } from './licenses.js';
 import { platformList, currentRegion } from './platforms.js';
+import { syncUnderpayments } from './wallet.js';
 
 /**
  * Payout amounts are integers in local currency. A 25% commission must leave
@@ -94,9 +95,14 @@ export function updateUI() {
   $('usdUnderRequestWrap').classList.toggle('hidden', !amountChange);
 
   const payout = integration === 'payout';
+  // The -15% pair belongs to the cashier matrix: a wallet has no app shells to
+  // carry it, so the wallet form keeps the -1% pair alone.
+  const walletMatrix = !!wallet;
   ['walletWrap', 'amountChangeWrap', 'amountWrap', 'underPaidWrap', 'underRequestWrap',
     'overWrap', 'overRequestWrap', 'depositFeatures']
     .forEach((id) => $(id).classList.toggle('hidden', payout));
+  ['underPaid15Wrap', 'underRequest15Wrap']
+    .forEach((id) => $(id).classList.toggle('hidden', payout || walletMatrix));
   ['payoutAmountWrap', 'payoutFeeAmountWrap', 'payoutHint']
     .forEach((id) => $(id).classList.toggle('hidden', !payout));
 
@@ -106,5 +112,10 @@ export function updateUI() {
       .forEach((id) => $(id).classList.add('hidden'));
     $('regionInfo').textContent = translate('Валюта:') + ' ' + region.currency + ' · Device: any';
     updatePayoutAmount();
+  } else {
+    // A restored form (another region, another task, a reload) must not keep
+    // stale underpayments: they belong to the amount currently in the field.
+    syncUnderpayments(false);
+    syncUnderpayments(true);
   }
 }

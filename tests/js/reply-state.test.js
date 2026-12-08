@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
 const src=fs.readFileSync(new URL('../../app/static/workspace.js',import.meta.url),'utf8');
-const replyCode=src.slice(src.indexOf('function replyText('),src.indexOf('/**\n * Header of a manually added case'));
+const replyCode=src.slice(src.indexOf('function replyPlain('),src.indexOf('/**\n * Header of a manually added case'));
 const adoptCode=src.slice(src.indexOf('function adoptSet('),src.indexOf('async function listSets('));
 const listCode=src.slice(src.indexOf('async function listTasks('),src.indexOf('function adoptSet('));
 function fixture(){
@@ -43,11 +43,11 @@ test('sidebar highlights other tasks from server counts',async()=>{
   const f=fixture();await f.run('listTasks()');
   assert.equal(f.doc.querySelectorAll('#tasks [data-replies="new"]').length,2);
 });
-test('explicit read captures only displayed reply IDs and only that thread',async()=>{
+test('explicit read captures the reply IDs displayed in the case block',async()=>{
   const f=fixture();f.ctx.saved=structuredClone(snapshot);f.run('adoptSet(saved)');
   f.run('setRepliesRead=async(record,ids,read)=>{apiCalls.push({ids,read});}');
   await f.doc.querySelector('.replies-toggle').onclick();
-  assert.deepEqual(Array.from(f.ctx.apiCalls[0].ids),[1]);
+  assert.deepEqual(Array.from(f.ctx.apiCalls[0].ids),[1,2]);
   assert.equal(f.ctx.apiCalls[0].read,true);
 });
 test('read server state removes all highlights on redraw',()=>{
@@ -86,12 +86,13 @@ test('a reply without files keeps the previous placeholder',()=>{
   f.run('adoptSet(saved)');
   assert.equal(f.doc.querySelector('.slack-replies p span').textContent,'(без текста)');
 });
-test('thread IDs separate discussions even when Slack channel and timestamps coincide',async()=>{
+test('replies from several threads of one case render as a single block',async()=>{
   const f=fixture();f.ctx.saved=structuredClone(snapshot);
   f.ctx.saved.cases[0].slack_replies.forEach((r,i)=>{r.thread_id=100+i;r.channel='C';r.thread_ts='1';});
   f.run('adoptSet(saved)');
-  assert.equal(f.doc.querySelectorAll('.slack-replies').length,2);
+  assert.equal(f.doc.querySelectorAll('.slack-replies').length,1);
+  assert.equal(f.doc.querySelector('.slack-replies-head strong').textContent,'Ответы в треде · 2');
   f.run('setRepliesRead=async(record,ids,read)=>{apiCalls.push({ids,read});}');
-  await f.doc.querySelectorAll('.replies-toggle')[1].onclick();
-  assert.deepEqual(Array.from(f.ctx.apiCalls[0].ids),[2]);
+  await f.doc.querySelector('.replies-toggle').onclick();
+  assert.deepEqual(Array.from(f.ctx.apiCalls[0].ids),[1,2]);
 });

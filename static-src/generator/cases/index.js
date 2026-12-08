@@ -11,4 +11,4 @@ import { generateWalletCases } from './wallet.js';
 __setWalletCases(generateWalletCases);
 
 export { generateCases, generatePayoutCases, baseSteps, header, amountInputIds, validAmountInput } from './generate.js';
-export { generateWalletCases } from './wallet.js';
+export { generateWalletCases, syncUnderpayments, underpaidAmounts } from './wallet.js';
