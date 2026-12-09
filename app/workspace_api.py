@@ -120,8 +120,19 @@ class WorkspaceSave(TaskInput):
 
     @model_validator(mode='after')
     def unique_keys(self):
-        for values in ([a.id for a in self.test_accounts], [c.client_key for c in self.cases or []], [c.id for c in self.cases or [] if c.id]):
-            if len(values)!=len(set(values)):raise ValueError('Duplicate record ID')
+        # New accounts have no database id yet, so `None` repeats on purpose:
+        # two freshly added rows must not look like one duplicated record. The
+        # real conflict (one saved id listed twice) is still rejected, and
+        # `save_accounts` keeps its own check with exact wording.
+        account_ids=[a.id for a in self.test_accounts if a.id is not None]
+        if len(account_ids)!=len(set(account_ids)):
+            raise ValueError('Duplicate account ID')
+        for label,values in (('case key',[c.client_key for c in self.cases or []]),
+                             ('case id',[c.id for c in self.cases or [] if c.id])):
+            seen=set()
+            for value in values:
+                if value in seen:raise ValueError(f'Duplicate {label}: {value}')
+                seen.add(value)
         if self.cases is not None and not (self.set_id or self.generation_key):
             raise ValueError('Generation key is required for new cases')
         return self

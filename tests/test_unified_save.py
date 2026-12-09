@@ -35,6 +35,26 @@ class UnifiedSaveTests(EngineTestCase):
         p['settings']['fields']['region']='TR';self.assertEqual(self.client.post('/api/tasks/save',json=p).status_code,409)
         self.assertEqual(len(self.client.get('/api/tasks').json()),2)
 
+    def test_several_new_accounts_save_together(self):
+        # Regression: new accounts carry no id yet. Several freshly added rows
+        # (ids null) must save, while a real repeated id is still rejected.
+        p = self.with_cases()
+        p['test_accounts'] += [
+            {'name': 'Юзер 3', 'account_id': '', 'login': '', 'password': '', 'kind': 'main'},
+            {'name': 'Юзер 4', 'account_id': '', 'login': '', 'password': '', 'kind': 'main'},
+        ]
+        saved = self.save(p)
+        # Two blank aliases collapse into one stored row (same credentials).
+        self.assertEqual(len(saved['task']['test_accounts']), 2)
+        self.assertTrue(all(a['id'] for a in saved['task']['test_accounts']))
+        # The same stored account listed twice is a real conflict.
+        first = {k: saved['task']['test_accounts'][0][k]
+                 for k in ('id', 'name', 'account_id', 'login', 'password', 'kind')}
+        p['test_accounts'] = [first, dict(first)]
+        r = self.client.post('/api/tasks/save', json=p)
+        self.assertEqual(r.status_code, 422)
+        self.assertIn('account ID', r.text)
+
     def test_assign_edit_replace_and_delete_single_set(self):
         p=self.with_cases();a=self.save(p);case=a['set']['cases'][0]
         account_id=a['task']['test_accounts'][0]['id']
