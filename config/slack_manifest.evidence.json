@@ -1,0 +1,25 @@
+{
+  "_comment": "Фрагмент манифеста Slack-приложения для отметки доказательств реакцией. Слить в существующий манифест на api.slack.com/apps → App Manifest (не заменять целиком).",
+  "oauth_config": {
+    "scopes": {
+      "user": [
+        "chat:write",
+        "channels:history",
+        "groups:history",
+        "users:read",
+        "reactions:read"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "request_url": "https://<public-address>/slack/events",
+      "user_events": [
+        "message.channels",
+        "message.groups",
+        "reaction_added",
+        "reaction_removed"
+      ]
+    }
+  }
+}

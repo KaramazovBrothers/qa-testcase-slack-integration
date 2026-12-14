@@ -5,6 +5,29 @@ This directory holds the environment-specific Slack configuration:
 - `slack_routes.json` — region → channel map. It is committed on purpose so a
   clone works without extra setup. Treat it as internal configuration: it
   contains workspace channel IDs, not secrets.
+- `slack_manifest.evidence.json` — fragment of the Slack app manifest that
+  enables reading the evidence mark (scope `reactions:read`, events
+  `reaction_added` / `reaction_removed`). Merge it into the existing manifest at
+  <https://api.slack.com/apps>; do not replace the whole manifest.
+
+## Evidence mark (реакция в треде)
+
+The tester marks the reply that holds the proof (video or picture) with one
+reaction. The app reads the reaction through the Events API; it never adds a
+reaction of its own, so no `reactions:write` scope and no bot token are needed.
+
+- Reaction: `QA_EVIDENCE_REACTION`, default `dart` (🎯).
+- Event `reaction_added` → the message becomes evidence.
+- Event `reaction_removed` → the mark is cleared.
+- The message is found by `(channel, ts)`, the same key `slack_replies` already
+  uses, so no extra lookup is required.
+- Any other reaction is ignored. A reaction on a message without a picture or a
+  video is recorded with the reason and does not become evidence.
+
+After adding the scope, every tester has to authorize the app again; the old
+grant keeps the previous scope list. `/api/slack-diagnostics` shows what Slack
+actually granted.
+
 
 ## Mentions (who gets pinged)
 

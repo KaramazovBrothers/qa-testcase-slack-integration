@@ -96,3 +96,16 @@ test('replies from several threads of one case render as a single block',async()
   await f.doc.querySelector('.replies-toggle').onclick();
   assert.deepEqual(Array.from(f.ctx.apiCalls[0].ids),[1,2]);
 });
+test('a reply marked as evidence is highlighted green in the block', async () => {
+  const f = fixture();
+  f.ctx.saved = { id: 2, task_id: 7, cases: [{ id: 36, title: 'Case', slack_replies: [
+    { id: 1, channel: 'C', thread_ts: '1', ts: '2', text: 'proof', unread: true, evidence_at: '2026-12-09T10:00:00' },
+    { id: 2, channel: 'C', thread_ts: '1', ts: '3', text: 'chat', unread: true }] }] };
+  f.run('adoptSet(saved)');
+  const rows = [...f.doc.querySelectorAll('.slack-replies p')];
+  assert.equal(rows.length, 2);
+  // Green is the evidence marker; the unread marker stays on both rows as data.
+  assert.equal(rows[0].dataset.evidence, 'yes');
+  assert.equal(rows[1].dataset.evidence, undefined);
+  assert.deepEqual(rows.map(r => r.dataset.replies), ['new', 'new']);
+});

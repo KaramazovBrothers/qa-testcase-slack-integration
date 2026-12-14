@@ -75,6 +75,25 @@ async def get_permalink(user_token: str, channel_id: str, message_ts: str) -> st
     return _validated_permalink(permalink)
 
 
+async def download_private_file(user_token: str, url_private: str) -> bytes:
+    """Fetch a Slack-hosted file with the token, following Slack's redirect.
+
+    `url_private` is only readable with the user token; the HTML error page
+    Slack returns for an unauthorised request must never be saved as evidence,
+    so a page that is not the file raises instead of returning bytes.
+    """
+    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+        response = await client.get(
+            url_private,
+            headers={'Authorization': f'Bearer {user_token}'},
+        )
+        response.raise_for_status()
+    ctype = (response.headers.get('content-type') or '').lower()
+    if ctype.startswith('text/html'):
+        raise RuntimeError('Slack returned a page instead of the file')
+    return response.content
+
+
 async def channel_messages_with_replies(user_token: str, channel_id: str) -> list[dict]:
     """Channel messages of the last week that carry a thread.
 

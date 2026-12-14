@@ -40,8 +40,9 @@ def attachment_kinds(files) -> list[dict]:
 
     Slack reports a mimetype and a `filetype`, but pictures and clips are both
     sometimes sent without one, so the mimetype is consulted first and the
-    Slack filetype is the fallback. Only the kind and the name are stored: the
-    UI shows a label, never the file itself.
+    Slack filetype is the fallback. Alongside the label the file id and its
+    `url_private` are kept: the UI shows only the label, and the report service
+    downloads the file later with the bot token, long after the event is gone.
     """
     kinds = []
     for item in files or []:
@@ -59,6 +60,8 @@ def attachment_kinds(files) -> list[dict]:
             "kind": kind,
             "name": item.get("name") or item.get("title") or "",
             "mimetype": item.get("mimetype") or "",
+            "file_id": item.get("id") or "",
+            "url_private": item.get("url_private") or item.get("url_private_download") or "",
         })
     return kinds
 

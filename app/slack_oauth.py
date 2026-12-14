@@ -15,7 +15,14 @@ def build_authorize_url() -> tuple[str, str]:
     query = urlencode({
         "client_id": client_id,
         # users:read lets the UI show a name instead of a raw member ID.
-        "user_scope": "chat:write,channels:history,groups:history,users:read",
+        # reactions:read lets the workspace see the evidence mark a tester puts
+        # on a reply (the report picks exactly those attachments).
+        # files:read is what makes `url_private` readable: without it Slack
+        # answers with an HTML page instead of the picture or clip.
+        "user_scope": (
+            "chat:write,channels:history,groups:history,users:read,"
+            "reactions:read,files:read"
+        ),
         "redirect_uri": redirect_uri,
         "state": state,
     })

@@ -95,6 +95,12 @@ def initialize():
             db.execute(statement)
         from app import thread_migration
         thread_migration.upgrade(db)
+        # Report service, v15: evidence marks on replies. Additive columns only.
+        from app.report import evidence
+        evidence.upgrade(db)
+        # Report service, v16: the transaction id a case is proved by.
+        from app.report import transaction
+        transaction.upgrade(db)
         db.execute(pg_schema.CREATE_RULES)
         has_rows = db.execute("SELECT count(*) AS n FROM users").fetchone()["n"]
         return {"users": has_rows}

@@ -1,5 +1,5 @@
 import unittest
-from tests import test_unified_save
+from tests.generator import test_unified_save
 from app import storage,main
 from app.current_user import get_current_user_id
 from tests.pg_support import EngineTestCase

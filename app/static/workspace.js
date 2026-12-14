@@ -26,7 +26,7 @@ const date=value=>new Date(value).toLocaleString('ru-RU');
 // sees the HTTP status instead of "Unexpected token 'I', Internal S...".
 async function api(path,method='GET',body){const r=await fetch(path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});if(r.status===204)return null;const raw=await r.text();let data=null;try{data=raw?JSON.parse(raw):null;}catch{data=null;}if(!r.ok){const detail=data&&data.detail;const error=Error(typeof detail==='string'?detail:(detail?JSON.stringify(detail):`Ошибка ${r.status} ${r.statusText}`.trim()));if(data&&data.reconnect)error.reconnect=true;throw error;}return data;}
 const setPath=()=>`/api/tasks/${currentSet?.task_id??task?.id}/sets/${currentSet.id}`;
-function payload(){const mentions=mentionValues();return {task_id:task?.id,client_key:draftKey,jira_id:$('jiraId').value,title:$('taskTitle').value,settings:{...gen.snapshot(),mention_edits:{[mentionRegion()]:mentions}},deleted_account_ids:deletedAccountIds,set_id:currentSet?.id,generation_key:generationKey,test_accounts:accounts.map(({id,name,account_id,login,password,kind})=>({id,name,account_id,login,password,kind})),cases:cases?.map(({id,client_key,title,text,comment,request_text,status,qa_comment,bug_links,test_account_id})=>({id,client_key,title,text,comment,request_text,status,qa_comment,bug_links,test_account_id,removed_slack_sends:removedSends[client_key]||[]}))??null};}
+function payload(){const mentions=mentionValues();return {task_id:task?.id,client_key:draftKey,jira_id:$('jiraId').value,title:$('taskTitle').value,settings:{...gen.snapshot(),mention_edits:{[mentionRegion()]:mentions}},deleted_account_ids:deletedAccountIds,set_id:currentSet?.id,generation_key:generationKey,test_accounts:accounts.map(({id,name,account_id,login,password,kind})=>({id,name,account_id,login,password,kind})),cases:cases?.map(({id,client_key,title,text,comment,request_text,status,qa_comment,bug_links,transaction_id,test_account_id})=>({id,client_key,title,text,comment,request_text,status,qa_comment,bug_links,transaction_id,test_account_id,removed_slack_sends:removedSends[client_key]||[]}))??null};}
 const signature=()=>gen?JSON.stringify(payload()):'';
 const dirty=()=>signature()!==baseline;
 let markedSignature='';function mark(){const current=signature();if(current===baseline){notice('Изменения совпадают с сохранёнными.');return;}if(current===markedSignature)return;markedSignature=current;notice('Есть несохранённые изменения · нажмите «Сохранить».');}
@@ -113,7 +113,7 @@ function scheduleMentions(){clearTimeout(mentionTimer);mentionTimer=setTimeout((
 // A region that already has its people loaded needs no request; anything else
 // (empty, or a different region than the one on screen) does.
 function syncMentions({force=false}={}){const region=mentionRegionNow();if(!force&&region&&directory[region]){renderMentions();return Promise.resolve();}return loadMentions().catch(()=>{});}
-function generated(_,values){const defaults=importAccounts();generationKey=uuid();selectedCases=new Set();cases=values.map(c=>{const a=defaults[c.account_kind];const record={...c,client_key:uuid(),status:'Not tested',qa_comment:'',bug_links:[],test_account_id:a?.id||null};applyAccount(record,a);return record;});renderAccounts();renderCases();mark();
+function generated(_,values){const defaults=importAccounts();generationKey=uuid();selectedCases=new Set();cases=values.map(c=>{const a=defaults[c.account_kind];const record={...c,client_key:uuid(),status:'Not tested',qa_comment:'',bug_links:[],transaction_id:'',test_account_id:a?.id||null};applyAccount(record,a);return record;});renderAccounts();renderCases();mark();
 // New cases belong to the region the generator is showing right now.
 syncMentions();}
 function renderAccounts(){ gen.setAccountOptions(accounts);if($('accounts').children.length||accounts.length)renderCasePickers();$('accounts').replaceChildren();for(const account of accounts){const row=el('div',undefined,'account-row');for(const [key,label,type] of [['name','Имя','text'],['account_id','ID аккаунта','text'],['login','Логин','text'],['password','Пароль','text']]){const [l,i]=field(label,account[key],type);i.maxLength=key==='name'?200:4000;i.oninput=()=>{const previous={...account};account[key]=i.value;gen.syncAccount(previous,account);gen.setAccountOptions(accounts);for(const c of cases||[])if(c.test_account_id===account.id)applyAccount(c,account);renderCases();mark();};row.append(l);}row.append(button('Удалить юзера',()=>{if(!confirm('Точно удалить пользователя из общего списка региона? Назначения во всех задачах региона будут сняты, сам текст старых кейсов останется.'))return;deletedAccountIds.push(account.id);accounts=accounts.filter(a=>a.id!==account.id);
@@ -190,6 +190,10 @@ const actions=el('div',undefined,'row');actions.append(statusSelect,edit,collaps
 // marking cases lets the operator send a subset to the channel.
 const markBox=el('input');markBox.type='checkbox';markBox.className='case-mark';markBox.checked=selectedCases.has(record.client_key);markBox.setAttribute('aria-label','Отметить кейс');markBox.onchange=()=>{if(markBox.checked)selectedCases.add(record.client_key);else selectedCases.delete(record.client_key);card.classList.toggle('marked',markBox.checked);renderCounts();};
 const markLabel=el('label',undefined,'check case-mark-label');markLabel.append(markBox,el('span','Отметить'));actions.append(markLabel);
+// The transaction id stays in the toolbar, not in the folded body: the report
+// publishes only cases with it, so it must be reachable on a collapsed card.
+const [tl,tid]=field('ID транзакции',record.transaction_id||'','input');tl.classList.add('case-transaction');tid.placeholder='D123456789';tid.setAttribute('aria-label','ID транзакции');tid.maxLength=80;tid.pattern='[DdWw][0-9]{4,64}';tid.autocomplete='off';
+tid.oninput=()=>{record.transaction_id=tid.value.trim().toUpperCase();mark();};actions.append(tl);
 const label=el('label','Тестовый аккаунт'),select=el('select');select.setAttribute('aria-label','Тестовый аккаунт');const none=el('option','Без назначения');none.value='';select.append(none);for(const a of accounts){const o=el('option',`${a.name} · ${a.account_id||a.login||'без ID'}`);o.value=a.id;select.append(o);}select.value=record.test_account_id||'';select.onchange=()=>{const chosen=accounts.find(a=>a.id===select.value)||null;if(select.value&&!chosen){notice('Аккаунт не найден в списке региона. Обновите задачу.',true);return;}record.test_account_id=chosen?chosen.id:null;if(chosen)applyAccount(record,chosen);body.textContent=record.text;mark();};label.append(select);
 const statusLabel=el('label','Статус');statusLabel.hidden=true;
 const [ql,qa]=field('Личный комментарий',record.qa_comment,'textarea');qa.maxLength=20000;
@@ -325,6 +329,8 @@ function renderReplies(record,host){
     for(const reply of replies){
       const row=el('p',date(reply.received_at)+' · '+(reply.author_name||reply.author_id||'Slack')+': ');
       if(reply.unread)row.dataset.replies='new';
+      // Evidence for the Confluence report: marked in Slack, shown green here.
+      if(reply.evidence_at){row.dataset.evidence='yes';row.title='Отмечено в Slack — попадёт в отчёт';}
       row.append(el('span',replyText(reply)));box.append(row);
     }
     host.append(box);
@@ -440,7 +446,7 @@ record.request_text=requestTextFor(record.title||'');request.value=record.reques
 function addCase(){
 if(!gen)return;
 const title='Новый кейс';
-const record={client_key:uuid(),title,text:caseHeader(),comment:'',request_text:requestTextFor(title),status:'Not tested',qa_comment:'',bug_links:[],test_account_id:null};
+const record={client_key:uuid(),title,text:caseHeader(),comment:'',request_text:requestTextFor(title),status:'Not tested',qa_comment:'',bug_links:[],transaction_id:'',test_account_id:null};
 cases=[...(cases||[]),record];
 renderCases();mark();
 const cards=$('cases').children;const node=cards[cards.length-1];if(node){node.scrollIntoView({block:'center'});const heading=node.querySelector('h3');if(heading)heading.focus();}

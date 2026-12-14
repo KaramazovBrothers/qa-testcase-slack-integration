@@ -10,7 +10,7 @@ import sys
 import unittest
 from pathlib import Path
 
-STATIC = Path(__file__).resolve().parent.parent / 'app' / 'static'
+STATIC = Path(__file__).resolve().parents[2] / 'app' / 'static'
 
 
 @unittest.skipIf(shutil.which('node') is None, 'node is not installed')

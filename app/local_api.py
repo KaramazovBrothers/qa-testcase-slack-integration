@@ -100,6 +100,7 @@ class CaseInput(Model):
     text: str = Field(min_length=1, max_length=100000)
     comment: str = Field(default='', max_length=20000)
     request_text: str | None = Field(default=None, max_length=2000)
+    transaction_id: str = Field(default='', max_length=80)
 
     @field_validator('title', 'text')
     @classmethod
@@ -107,6 +108,16 @@ class CaseInput(Model):
         if not value.strip():
             raise ValueError('Case title and text cannot be blank')
         return value
+
+    @field_validator('transaction_id')
+    @classmethod
+    def transaction(cls, value):
+        """`D…`/`W…` only; an empty value means "not filled yet"."""
+        from app import transaction_id
+        try:
+            return transaction_id.normalize(value)
+        except ValueError as error:
+            raise ValueError(str(error)) from error
 
 
 class SetInput(Model):
@@ -141,6 +152,7 @@ class CaseUpdate(CaseInput):
     status: Status = 'Not tested'
     qa_comment: str = Field(default='', max_length=20000)
     bug_links: list[str] = Field(default_factory=list, max_length=50)
+    transaction_id: str = Field(default='', max_length=80)
 
     @field_validator('bug_links')
     @classmethod
@@ -482,8 +494,8 @@ def save_set(task_id: int, payload: SetInput, user_id: CurrentUserId = storage.L
             cursor = db.execute('INSERT INTO case_sets(task_id,name,created_at,settings,region,operation,mention_users) VALUES(?,?,?,?,?,?,?)',
                 (task_id,payload.name.strip(),stamp,payload.settings.model_dump_json(),payload.region,payload.operation,json.dumps(payload.mention_users)))
             set_id=cursor.lastrowid
-        db.executemany('INSERT INTO test_cases(set_id,position,title,text,comment,request_text,updated_at) VALUES(?,?,?,?,?,?,?)',
-                       [(set_id,i,c.title,c.text,c.comment,c.request_text,stamp) for i,c in enumerate(payload.cases)])
+        db.executemany('INSERT INTO test_cases(set_id,position,title,text,comment,request_text,transaction_id,updated_at) VALUES(?,?,?,?,?,?,?,?)',
+                       [(set_id,i,c.title,c.text,c.comment,c.request_text,c.transaction_id,stamp) for i,c in enumerate(payload.cases)])
         db.execute('UPDATE tasks SET settings=?,updated_at=? WHERE id=?', (payload.settings.model_dump_json(),stamp,task_id))
         return get_set(db,task_id,set_id,user_id)
 

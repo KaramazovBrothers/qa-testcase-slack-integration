@@ -120,8 +120,19 @@ class WorkspaceSave(TaskInput):
 
     @model_validator(mode='after')
     def unique_keys(self):
-        for values in ([a.id for a in self.test_accounts], [c.client_key for c in self.cases or []], [c.id for c in self.cases or [] if c.id]):
-            if len(values)!=len(set(values)):raise ValueError('Duplicate record ID')
+        # New accounts have no database id yet, so `None` repeats on purpose:
+        # two freshly added rows must not look like one duplicated record. The
+        # real conflict (one saved id listed twice) is still rejected, and
+        # `save_accounts` keeps its own check with exact wording.
+        account_ids=[a.id for a in self.test_accounts if a.id is not None]
+        if len(account_ids)!=len(set(account_ids)):
+            raise ValueError('Duplicate account ID')
+        for label,values in (('case key',[c.client_key for c in self.cases or []]),
+                             ('case id',[c.id for c in self.cases or [] if c.id])):
+            seen=set()
+            for value in values:
+                if value in seen:raise ValueError(f'Duplicate {label}: {value}')
+                seen.add(value)
         if self.cases is not None and not (self.set_id or self.generation_key):
             raise ValueError('Generation key is required for new cases')
         return self
@@ -181,11 +192,11 @@ def save_workspace(payload: WorkspaceSave, response: Response, user_id: CurrentU
                         row=db.execute('SELECT id FROM test_cases WHERE set_id=? AND client_key=?',(set_id,case.client_key)).fetchone()
                         if row:case_id=row['id']
                     text=apply_account(db,task_id,case.test_account_id,case.text)
-                    values=(position,case.title,text,case.comment,case.request_text,case.status,case.qa_comment,json.dumps(case.bug_links),stamp,case.test_account_id,case.client_key)
+                    values=(position,case.title,text,case.comment,case.request_text,case.status,case.qa_comment,json.dumps(case.bug_links),stamp,case.test_account_id,case.client_key,case.transaction_id)
                     if case_id:
-                        db.execute('UPDATE test_cases SET position=?,title=?,text=?,comment=?,request_text=?,status=?,qa_comment=?,bug_links=?,updated_at=?,test_account_id=?,client_key=? WHERE id=?',(*values,case_id))
+                        db.execute('UPDATE test_cases SET position=?,title=?,text=?,comment=?,request_text=?,status=?,qa_comment=?,bug_links=?,updated_at=?,test_account_id=?,client_key=?,transaction_id=? WHERE id=?',(*values,case_id))
                     else:
-                        case_id=db.execute('INSERT INTO test_cases(position,title,text,comment,request_text,status,qa_comment,bug_links,updated_at,test_account_id,client_key,set_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(*values,set_id)).lastrowid
+                        case_id=db.execute('INSERT INTO test_cases(position,title,text,comment,request_text,status,qa_comment,bug_links,updated_at,test_account_id,client_key,transaction_id,set_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(*values,set_id)).lastrowid
                     kept.append(case_id)
                     for send_id in case.removed_slack_sends:
                         # The link must belong to this case; a stray ID from
@@ -237,10 +248,10 @@ def copy_task(task_id: int, payload: TaskCopy, user_id: CurrentUserId = storage.
             for case in db.execute('SELECT * FROM test_cases WHERE set_id=? ORDER BY position', (case_set['id'],)).fetchall():
                 db.execute(
                     'INSERT INTO test_cases(position,title,text,comment,request_text,status,qa_comment,bug_links,'
-                    'updated_at,test_account_id,client_key,set_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                    'updated_at,test_account_id,client_key,transaction_id,set_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (case['position'], case['title'], case['text'], case['comment'], case['request_text'],
                      case['status'], case['qa_comment'], case['bug_links'], stamp, case['test_account_id'],
-                     str(uuid.uuid4()), set_id),
+                     str(uuid.uuid4()), case['transaction_id'], set_id),
                 )
         result = storage.decode(require_task(db, new_id, user_id), 'settings')
         result['test_accounts'] = read_accounts(db, user_id, source['region'] or 'TR')

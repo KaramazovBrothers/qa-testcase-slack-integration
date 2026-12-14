@@ -20,16 +20,19 @@ export QAHELPER_TEST_DATABASE_URL="${QAHELPER_TEST_DATABASE_URL:-postgresql:///q
 
 # Do not let a missing regression file silently reduce unittest discovery.
 for test_file in \
-  tests/test_thread_migration.py \
-  tests/test_reply_ownership.py \
-  tests/test_slack_events.py \
-  tests/test_slack_stream.py \
-  tests/test_slack_stream_replay.py \
-  tests/test_per_user_slack.py \
-  tests/test_set_replies.py \
-  tests/js/reply-state.test.js
+  tests/generator/test_thread_migration.py \
+  tests/generator/test_reply_ownership.py \
+  tests/generator/test_slack_events.py \
+  tests/generator/test_slack_stream.py \
+  tests/generator/test_slack_stream_replay.py \
+  tests/generator/test_per_user_slack.py \
+  tests/generator/test_set_replies.py \
+  tests/js/reply-state.test.js \
+  scripts/check_service_boundary.py \
+  app/report/__init__.py \
+  tests/report/__init__.py
 do
-  [ -f "$test_file" ] || fail "Required regression suite is missing: $test_file"
+  [ -e "$test_file" ] || fail "Required regression file is missing: $test_file"
 done
 
 printf 'Temporary regression gate at commit '

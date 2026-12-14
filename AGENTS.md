@@ -2,6 +2,26 @@
 For structural codebase exploration, use the installed `codebase-memory` skill.
 <!-- codebase-memory-mcp:end -->
 
+## Two services, one repository
+
+The repository hosts two independent services:
+
+| Service | Code | Agent |
+|---|---|---|
+| Case generator | `app/main.py`, `app/local_api.py`, `app/slack_*.py`, `app/webview_*`, `static-src/generator/` | `.github/agents/generator-service.agent.md` |
+| Confluence report | `app/report/`, `static-src/report/`, `docs/confluence-report/` | `.github/agents/report-service.agent.md` |
+
+- Pick the agent by the task type; `.github/agents/service-router.agent.md`
+  explains the mapping.
+- `scripts/check.sh` checks both services; `scripts/check_service_boundary.py`
+  fails when one service imports the other. Shared modules only: `app/storage.py`,
+  `app/current_user.py`, `app/local_access.py`, `app/db_adapter.py`,
+  `app/pg_schema.py`.
+- Report work lives on `feature/new-service`; generator work stays on the
+  generator branch. Before merging the branches run `sh scripts/check_before_changes.sh`.
+- `docs/confluence-report/PLAN.md` is the plan of the report service (phases
+  A–F) and the three checklists next to it describe the page per direction.
+
 ## Temporary regression gate
 
 Before changing application code, run `sh scripts/check_before_changes.sh`.

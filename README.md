@@ -116,12 +116,22 @@ the repository and already filled in; the format is described in
    `Signing Secret` into `.env`.
 3. OAuth & Permissions → Redirect URL: `<public address>/slack/oauth/callback`.
 4. User token scopes: sending messages, uploading files, reading thread history,
-   `users:read`.
+   `users:read`, `reactions:read`.
 5. Fill `config/slack_routes.json` — `channel_id` and `user_ids` per region. The
    file is already in the repository; edit the values in place.
 6. Open `/slack/oauth/start` and authorize.
 7. Events API (needed for replies from threads): Request URL
    `<address>/slack/events`, subscription to `message.channels`.
+8. Marking evidence in a thread: add **Event Subscriptions → Subscribe to bot
+   events on behalf of users** entries `reaction_added` and `reaction_removed`.
+   The same OAuth screen must allow the user scope `reactions:read`. No bot
+   token, no `reactions:write`: the app only reads the mark, it never adds a
+   reaction of its own.
+9. After changing scopes, every tester must authorize again — Slack keeps the
+   old grant until the user re-consents. `/api/slack-diagnostics` shows the
+   scopes actually granted.
+10. The mark itself is configured by `QA_EVIDENCE_REACTION` (default
+    `dart` 🎯): one reaction identifies evidence, any other reaction is ignored.
 
 ---
 
@@ -209,14 +219,31 @@ gate is shared by the personal and corporate remotes.
 
 ---
 
+## Services
+
+The application ships two services that share the database and the login but
+not their code:
+
+| Service | What it does | Code |
+|---|---|---|
+| Generator | builds cases, posts them to Slack, shows the workspace | `app/main.py`, `app/local_api.py`, `app/slack_*.py`, `static-src/generator/` |
+| Report | builds the Confluence test-conclusion page | `app/report/`, `static-src/report/` |
+
+`scripts/check.sh` runs the checks of both services. `scripts/check_service_boundary.py`
+fails when one service imports the other, so a change in one cannot break the
+other at runtime. Shared infrastructure only: `app/storage.py`,
+`app/current_user.py`, `app/local_access.py`, `app/db_adapter.py`,
+`app/pg_schema.py`.
+
 ## Checks
 
 ```sh
-sh scripts/check.sh
+sh scripts/check_before_changes.sh   # the regression gate
+sh scripts/check.sh                  # the same checks without the gate wrapper
 ```
 
-The script is the single definition of "green": there is no hosted CI, so run
-it before every commit. It performs:
+The gate is the single definition of "green": there is no hosted CI, so run it
+before every commit. It performs:
 
 1. validation of the frontend module graph;
 2. the committed bundle matches its sources;
@@ -247,11 +274,12 @@ createdb qahelper_test
 
 ```
 app/          backend: FastAPI, storage (psycopg), Slack, generation
+  report/     Confluence report service (own router, no generator imports)
   static/     built frontend (committed)
-static-src/   frontend sources (ES modules)
+static-src/   frontend sources: generator/ and report/ are independent bundles
 config/       slack_routes.json — region to channel; README with the format
-scripts/      check.sh, static build, git hooks
-tests/        unittest + node --test
+scripts/      check.sh, service boundary, static build, git hooks
+tests/        generator/ and report/ test suites, js/ frontend tests
 ```
 
 The frontend is rebuilt after changes in `static-src/`:
