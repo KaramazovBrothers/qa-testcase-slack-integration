@@ -5,8 +5,8 @@ import { platformList, currentRegion } from './platforms.js';
 import { syncUnderpayments } from './wallet.js';
 
 /**
- * Payout amounts are integers in local currency. A 25% commission must leave
- * a fractional value, so requests divisible by 4 are rejected.
+ * Payout amounts are integers in local currency. Any positive whole request is
+ * valid: the commission test no longer insists on a fractional remainder.
  */
 export const payoutInteger = (raw) => {
   if (!/^\d{1,6}$/.test(raw.trim())) return null;
@@ -16,16 +16,16 @@ export const payoutInteger = (raw) => {
     : null;
 };
 
-/** Smallest request near amount/0.75 whose 25% commission lands on a fraction. */
+/**
+ * Smallest fee request whose 25% deduction still leaves at least the plain
+ * request: `fee - floor(fee * 25%) >= amount`, i.e. `fee >= amount / 0.75`.
+ * The remainder is rounded up so the paid out sum never dips below the request.
+ */
 export function suggestedPayoutAmount() {
   const amount = payoutInteger($('payoutAmount').value);
   if (amount === null) return '';
-  const near = Math.min(999999, Math.floor(amount / 0.75));
-  const candidates = [near - 1, near, near + 1, near + 2]
-    .filter((value) => value > 0 && value <= 999999 && value % 4 !== 0);
-  // On an equal distance prefer the larger net amount.
-  candidates.sort((a, b) => Math.abs(a * 3 - amount * 4) - Math.abs(b * 3 - amount * 4) || b - a);
-  return String(candidates[0]);
+  const recommended = Math.ceil(amount / 0.75);
+  return String(Math.min(999999, recommended));
 }
 
 /** Validation message for the payout amount fields, or an empty string. */
@@ -36,10 +36,7 @@ export function payoutAmountError() {
       return 'Сумма заявки должна быть положительным целым числом.';
     }
   }
-  const fee = payoutInteger($('payoutFeeAmount').value);
-  return fee !== null && fee % 4 === 0
-    ? 'После удержания 25% получится целая сумма. Выберите сумму заявки, не кратную 4.'
-    : '';
+  return '';
 }
 
 /** Recompute the fee request unless the operator typed a manual value. */

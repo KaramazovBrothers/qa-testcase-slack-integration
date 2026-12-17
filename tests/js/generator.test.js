@@ -12,7 +12,7 @@ import { root, resetForm, set, get } from './fake-dom.js';
 import { state } from '../../static-src/generator/store.js';
 import { generateCases } from '../../static-src/generator/cases/index.js';
 import { amountInputIds } from '../../static-src/generator/cases/index.js';
-import { updateUI } from '../../static-src/generator/cases/payout.js';
+import { updateUI, updatePayoutAmount } from '../../static-src/generator/cases/payout.js';
 
 function prepare(values = {}) {
   resetForm(values);
@@ -72,9 +72,23 @@ test('payout produces plain, commission and COM USD cases', () => {
   assert.equal(com[2].title, 'USD - выплата');
 });
 
-test('payout rejects a fee request divisible by 4', () => {
-  prepare({ integration: 'payout', payoutFeeAmount: '1000' });
-  assert.throws(() => generateCases(), /не кратную 4/);
+test('payout accepts any whole request, including a multiple of 4', () => {
+  for (const amount of ['1000', '1004', '1', '999999']) {
+    prepare({ integration: 'payout', payoutFeeAmount: amount, payoutAmount: amount });
+    const list = generateCases();
+    assert.equal(list.length, 2);
+    assert.ok(list[1].text.includes(amount), `expected ${amount} in the fee case`);
+  }
+});
+
+test('suggested commission request never nets below the plain request', () => {
+  // 1000 / 0.75 = 1333.33 -> 1334, and 1334 - 25% (333.5) >= 1000.
+  prepare({ integration: 'payout', payoutAmount: '1000', payoutFeeAmount: '1331' });
+  state.payoutFeeManual = false;
+  updatePayoutAmount();
+  assert.equal(get('payoutFeeAmount').value, '1334');
+  const fee = Number(get('payoutFeeAmount').value);
+  assert.ok(fee - Math.floor(fee * 0.25) >= 1000, '25% deduction must not dip below the request');
 });
 
 test('Zazino uses the PWA shell instead of a native app', () => {

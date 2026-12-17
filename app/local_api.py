@@ -176,9 +176,8 @@ def require(db, table, record_id, clause='', params=()):
 
 
 def bind_region(db, task_id, region):
-    current=db.execute('SELECT region FROM tasks WHERE id=?',(task_id,)).fetchone()[0]
-    if current and current!=region:
-        raise HTTPException(409,'A task has one region. Create a new task for another region.')
+    # A task can move to another region: the owner may have picked the wrong
+    # one when creating it. The stored region simply follows the new choice.
     db.execute('UPDATE tasks SET region=? WHERE id=?',(region,task_id))
 
 

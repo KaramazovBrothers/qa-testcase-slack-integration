@@ -40,7 +40,8 @@ export function installWorkspaceApi() {
     syncAccount: syncAccountFields,
     lockRegion(locked) {
       const region = state.root.querySelector('[data-id="region"]');
-      if (region) region.disabled = !!locked;
+      // The region is never locked: a task may move to another region.
+      if (region) region.disabled = false;
     },
     snapshot() {
       return {

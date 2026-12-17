@@ -147,8 +147,6 @@ def save_workspace(payload: WorkspaceSave, response: Response, user_id: CurrentU
                 'SELECT * FROM tasks WHERE owner_user_id=? AND client_key=?',(user_id,payload.client_key)).fetchone()
             settings=payload.settings.model_dump()
             region=settings['fields'].get('region','TR')
-            if existing and existing['region'] and existing['region']!=region:
-                raise HTTPException(409,'A task has one region. Create a new task for another region.')
             jira_id,title=task_identity(db,payload,user_id,existing)
             stamp=now()
             if existing:
@@ -165,7 +163,10 @@ def save_workspace(payload: WorkspaceSave, response: Response, user_id: CurrentU
             if set_id:
                 row=db.execute('SELECT * FROM case_sets WHERE id=? AND task_id=?',(set_id,task_id)).fetchone()
                 if row is None:raise HTTPException(404,'Set not found')
-                if row['region']!=region:raise HTTPException(409,'Historical set belongs to another region')
+                # The task moved to another region: the operator regenerates
+                # cases for it, so the old set is left in the database and a
+                # fresh one is created below instead of refusing the save.
+                if row['region']!=region:set_id=None
             if payload.cases is not None:
                 mentions=settings['mention_edits'].get(region,[])
                 operation='payout' if settings['fields'].get('integration')=='payout' else 'deposit'

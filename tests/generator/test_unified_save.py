@@ -32,7 +32,7 @@ class UnifiedSaveTests(EngineTestCase):
         self.assertEqual(a['task']['id'],b['task']['id']);self.assertEqual(a['task']['title'],'')
         self.assertIsNone(a['task']['jira_id']);self.assertEqual(a['task']['settings']['mention_edits'],{'EC':['@current']})
         p=self.draft('second');p['jira_id']='QA-7';self.assertEqual(self.save(p)['task']['title'],'')
-        p['settings']['fields']['region']='TR';self.assertEqual(self.client.post('/api/tasks/save',json=p).status_code,409)
+        p['settings']['fields']['region']='TR';self.assertEqual(self.save(p)['task']['region'],'TR')
         self.assertEqual(len(self.client.get('/api/tasks').json()),2)
 
     def test_several_new_accounts_save_together(self):
@@ -87,8 +87,9 @@ class UnifiedSaveTests(EngineTestCase):
         self.assertEqual(self.client.post('/api/tasks/save',json=p).status_code,404)
         self.assertEqual(len(self.client.get(f"/api/tasks/{a['task']['id']}/sets").json()),1)
 
-    def test_legacy_region_guard_and_case_delete(self):
+    def test_region_can_change_and_case_delete(self):
         a=self.save(self.with_cases());tid=a['task']['id'];sid=a['set']['id'];cid=a['set']['cases'][0]['id']
-        self.assertEqual(self.client.put(f'/api/tasks/{tid}/settings',json={'fields':{'region':'TR'}}).status_code,409)
+        # A task may move to another region: the old guard returned 409 here.
+        self.assertEqual(self.client.put(f'/api/tasks/{tid}/settings',json={'fields':{'region':'TR'}}).status_code,200)
         self.assertEqual(self.client.delete(f'/api/tasks/{tid}/sets/{sid}/cases/{cid}').status_code,204)
         self.assertEqual(self.client.get(f'/api/tasks/{tid}/sets/{sid}').json()['cases'],[])
